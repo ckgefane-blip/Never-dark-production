@@ -13,15 +13,47 @@ branch `consolidate-project-repos`.
 
 | # | Repository | Visibility at consolidation time | Read by this session |
 | --- | --- | --- | --- |
-| 1 | `ckgefane-blip/neverdark` | **private** | **No** — GitHub returned 401 to an unauthenticated clone and 404 to the REST API. Not accessible from the consolidation environment. |
+| 1 | `ckgefane-blip/neverdark` | private during the first pass; **public on 2026-12-27** | Yes, in a second pass on 2026-12-27 — full clone of all 6 branches with history (§1.1). The earlier attempt, while it was private, returned 401 to a clone and 404 to the REST API. |
 | 2 | `ckgefane-blip/ckgefane-blip-neverdark-base44` | public | Yes — full clone of all 13 branches with history. |
 | — | `ckgefane-blip/Never-dark-production` (destination) | public | Yes — connected workspace, branch `consolidate-project-repos`. |
 
 Repository 1 is referenced by the project's own `archive/divergent-branches/payment-fix/added/AI_DEVELOPER_PROTOCOL.md`
 as the "canonical repository" and by `HANDOVER.md` as the working tree
-(`D:\OTSI-Workspace\NEVERDARK`). Its contents could not be verified, so **nothing in this
-tree is claimed to come from it**. `docs/CONSOLIDATION_REPORT.md` §6 states exactly what
-access is needed to close that gap.
+(`D:\OTSI-Workspace\NEVERDARK`). It was read in full once it became public; §1.1 records
+what it contains and why none of it is missing from this tree.
+
+### 1.1 Repository 1 — read and verified on 2026-12-27
+
+Cloned in full (`git clone https://github.com/ckgefane-blip/neverdark.git`): 12 commits,
+225 tracked files, 2 tags (`neverdark-payments-phase-0-baseline`,
+`neverdark-vpn-verified-baseline`).
+
+| Branch | Head commit | Subject | Present here as |
+| --- | --- | --- | --- |
+| `main` | `e28ac22023de0d995418d4301dcca151f94cc8b9` | Add deployment workflow source and placement instructions (workflows permission pending) | `archive/divergent-branches/source/main` (same commit, also as `implement-safety-fixes`) |
+| `fix-payment-logic` | `e28ac22…` — same commit as `main` | — | same commit |
+| `payment-implementation-001` | `ba0b8f53c011282ee649f97c61eccfbe718f4381` | Work Unit 10: v2 order idempotency, soft revocation, refund review… | `archive/…/source/payment-implementation-001` |
+| `muse/menu-tree` | `8f995e9ecb89d79ef4b9ff5b90da2b5d6a20e50c` | app: fix payment currency fallbacks, period tabs, order resume/sync… | `archive/…/source/muse/menu-tree` |
+| `muse/nexus-lab-gates` | `a2d2c773359a97e21971246914bbf01d945cd66f` | Add NEXUS_LAB_BUILD.md (lab build record) | `archive/…/source/muse/nexus-lab-gates` |
+| `muse/update-available` | `cf9dc5a7173368bdd119e273d33b733c340a7561` | Add Update Available notice and What's new sheet (build 39) | `archive/…/source/muse/update-available` |
+
+Every branch head is the commit already archived from repository 2, which is a fork of
+repository 1 that continued past it. `diff -rq` of repository 1's `main` tree against this
+repository reported **no file that exists only in repository 1**; the 12 files that differ
+are older versions of files this tree has moved past:
+
+| Repository 1 `main` | This tree |
+| --- | --- |
+| `payPlanDays`/`payPlanUSD` keyed `1m`/`3m`/`12m` | `1m`/`6m`/`12m` — the six-month catalogue |
+| landing page HTML generated inside `backend/landing_ui.go` (1,690 lines) | `backend/landing.html` embedded with `go:embed`, synced to `deploy/landing.html` by `deploy/sync-landing.sh`, enforced by `TestLandingPageInSync` |
+| no `pricing.go`, `apk_meta.go`, `bp_notify.go`, `landing_test.go` | present |
+| no device tiers (`solo`/`plus`/`family`/`max`), no `SetPaidDeviceLimit`, no `ErrPayComingSoon`, no `CreateOrderForPeriod` | present |
+| `deploy/github-actions/deploy-backend.yml` default SSH port 22 | default 21098 |
+| `deploy/landing.html` 1,431 lines | 2,155 lines |
+
+Repository 1's tree is a strict subset of this one, so importing the later line lost
+nothing and overwrote nothing of its work. Its branch material stays reference-only in
+`archive/`, on the same terms as repository 2's other branches.
 
 ## 2. Authoritative import
 
@@ -41,8 +73,12 @@ development history from `e75e3e0 Import NEVERDARK VPN and NEXUS Android lab`
 own `README.md` (rewritten as the project handover) and the `docs/` and `archive/`
 directories described below.
 
-Verification: `diff -rq` between the source tarball of `bfa283e` and the merged tree
-reported **only** the extra `README.md`; the other 238 files were byte-identical.
+Verification: `diff -rq` between a fresh clone at `bfa283e` and this working tree reported
+**only** the consolidation-written paths (`README.md`, `env.example`, `docs/`, `archive/`);
+every source file is byte-identical. 236 of the source's 238 tracked files are committed
+here: the two 45 MB `transport_manager.aar` copies are present in the working tree but
+excluded from git by the platform's per-file size limit (see
+`docs/CONSOLIDATION_REPORT.md` §5).
 
 ### Why this branch is authoritative
 
@@ -93,6 +129,10 @@ the authoritative tree) are preserved verbatim under
 Machine-readable index: `archive/divergent-branches/MANIFEST.tsv`
 (`branch`, `commit`, `commit_subject`, `status`, `path`, `sha256`, `bytes`).
 
+Repository 1's six branches are the same commits as the `source/*` rows below — checked by
+commit hash on 2026-12-27 (`main` and `fix-payment-logic` = `e28ac22`, also archived as
+`implement-safety-fixes`) — so no work from repository 1 is absent from this archive.
+
 | Branch | Commit | Subject | Unique files kept |
 | --- | --- | --- | --- |
 | `source/fix-payment-logic` | `306bc9676add2c8a842c737543a15ceb689fa75b` | Fix six-month catalogue labels and payment tests | 5 (older versions of 5 files) |
@@ -117,7 +157,8 @@ see `archive/README.md` for what is notable in it.
 
 ## 4. What was deliberately not imported
 
-- No file from `ckgefane-blip/neverdark` (inaccessible).
+- No file from `ckgefane-blip/neverdark`: after it became public, its tree was compared
+  and has no file that this tree lacks (§1.1).
 - No `.env`, keystore, `.jks`, `.pem`, `.key`, `backend/data/`, APK/AAB or `releases/`
   content — none exists in the source tree either; the source `.gitignore` excludes them
   and that `.gitignore` is preserved unchanged.

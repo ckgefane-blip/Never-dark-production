@@ -267,6 +267,9 @@ and commit. In short:
   including its full commit history.
 - Unique files from the other twelve branches of that repository are preserved under
   `archive/divergent-branches/` with `MANIFEST.tsv`.
-- `ckgefane-blip/neverdark` (repository 1) is a **private** repository that this
-  consolidation environment could not read; its material is not yet in this tree. See
-  `docs/CONSOLIDATION_REPORT.md` §6 for the exact access needed.
+- `ckgefane-blip/neverdark` (repository 1) was read in full once it became public on
+  2026-12-27: all six of its branches are commits this tree already has (`main` and
+  `fix-payment-logic` = `e28ac22`, archived as `source/main`; the other four match the
+  archived `source/*` heads by hash), and no file exists only in it. Its tree is a strict
+  subset of this one — the 12 files that differ are older versions. Details:
+  `docs/PROVENANCE.md` §1.1 and `docs/CONSOLIDATION_REPORT.md` §6.

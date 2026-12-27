@@ -40,6 +40,8 @@ location. If the intended folder exists in `ckgefane-blip/neverdark`, it could n
 7. Builds, tests and a runtime smoke test were executed in containers against the
    consolidated tree (§5).
 8. A secret/PII scan was run over the whole tree (§7).
+9. After repository 1 became public on 2026-12-27, it was cloned in full and every branch
+   was compared by commit hash and by `diff -rq` against this tree (§6).
 
 ## 3. Final consolidated structure
 
@@ -54,7 +56,8 @@ Never-dark-production/
 ├── .github/workflows/
 │   └── deploy-backend.yml        manual, owner-gated production deploy
 ├── backend/                      56 files — Go control plane (stdlib only)
-├── app/                          70 files — Flutter client, Kotlin VpnService, AAR
+├── app/                          70 files — Flutter client, Kotlin VpnService
+│                                 (68 tracked + the 2 excluded 45 MB AARs, §5)
 ├── transport-manager/            53 files — Go tunnel engine + nexus/* packages
 ├── edge-worker/                  6 files — Cloudflare Worker (VLESS/WS) + tests
 ├── deploy/                       deploy/rollback, backups, VPS/Xray setup, landing sync,
@@ -66,8 +69,10 @@ Never-dark-production/
 └── docs/                         PROVENANCE.md, CONSOLIDATION_REPORT.md (this file)
 ```
 
-238 files came from the source branch; `README.md`, `env.example`, `archive/` and `docs/`
-were written during consolidation.
+236 of the source branch's 238 tracked files are committed here — the two 45 MB
+`transport_manager.aar` copies are present in the working tree but excluded by the
+platform's per-file size limit (§5); `README.md`, `env.example`, `archive/` and `docs/` were
+written during consolidation.
 
 ## 4. What was imported, and from where
 
@@ -76,10 +81,14 @@ were written during consolidation.
 the entire tree above except the consolidation-written files, plus its full commit
 history. Per-component attribution: `docs/PROVENANCE.md` §2.
 
-**Repository 1 — `ckgefane-blip/neverdark`: nothing imported.** The repository is private
-and unreadable from this environment (§6). It is named as the canonical repository by the
-project's own `AI_DEVELOPER_PROTOCOL.md` (preserved in the archive), so its material is
-likely to matter and this is the one real gap in the consolidation.
+**Repository 1 — `ckgefane-blip/neverdark`: nothing imported, because nothing in it is
+missing here.** The repository was private during the first pass and became public on
+2026-12-27; it was then cloned in full (12 commits, 6 branches, 225 files, 2 tags) and
+compared file by file (§6). Every branch head is the commit already archived from
+repository 2, and `diff -rq` found **no file that exists only in repository 1** — the 12
+files that differ are older versions of files this tree has moved past (three-month plan
+codes, the pre-embed landing page, no `pricing.go`/`apk_meta.go`/device tiers).
+Per-branch evidence: `docs/PROVENANCE.md` §1.1.
 
 ## 5. Verification actually executed
 
@@ -96,15 +105,29 @@ All commands ran in containers against the consolidated tree, not against a copy
 | Transport manager tests | `go test ./... -count=1` | root package `ok 6.085s`; `nexus/connectip`, `gateway`, `ladder`, `protection`, `recipes`, `relay`, `shield`, `weave`, `winservice` all `ok`; `cmd/*` have no test files |
 | Edge worker tests | `npm test` → `node --test test/vless.test.mjs` (node 22) | `# tests 9 / # pass 9 / # fail 0` |
 | Flutter tests | `flutter pub get && flutter test` (ghcr.io/cirruslabs/flutter:stable, Flutter 3.44.0) | `All tests passed!` (29 tests, 4 s) |
-| Source tree fidelity | `diff -rq` source tarball vs merged tree | only the added `README.md`; 238 files byte-identical |
+| Source tree fidelity | `diff -rq` fresh clone at `bfa283e` vs this tree | only the added `README.md`, `env.example`, `docs/`, `archive/`; every source file byte-identical (236 tracked + 2 AARs excluded by the platform size limit) |
+| Repository 1 containment | `diff -rq` clone of `neverdark@e28ac22` vs this tree | no file exists only in repository 1; 12 files differ, all older versions (§6) |
+
+Re-run on 2026-12-27, after repository 1 became readable, against the same tree: backend
+`go vet ./...` clean, `go build ./...` ok, `DISABLE_LEGACY_V1_PAYMENTS=1 go test ./... -count=1`
+→ `ok github.com/otsi/neverdark/backend 0.361s`; `transport-manager` `go vet ./...` exit 0
+and `go test ./... -count=1` → all ten test-bearing packages `ok` (root package 6.071 s);
+`edge-worker` `node --test test/*.test.mjs` → `# tests 9 / # pass 9 / # fail 0`. All inside
+`golang:1.24`, `golang:1.26` and `node:22` containers.
+
+The two 45 MB `app/android/**/libs/transport_manager.aar` binaries are the only source files
+not committed: the platform adds an "over the size limit, left out of git" rule to
+`.git/info/exclude` for them. They are present in the working tree, so a Gradle build works
+here, but a fresh clone must regenerate them with `gomobile bind` (needs the Android NDK) or
+copy them from the source repository. This is a platform limit, not a consolidation choice.
 
 Not executed, and why:
 
 - **Flutter analyze** and an **APK build** — `flutter analyze` was not run; an APK build
   needs the Android SDK + NDK 28.2.13676358 and a keystore, neither of which exists here.
   The Kotlin sources therefore compile nowhere in this session.
-- **`gomobile bind`** for `transport_manager.aar` — needs the Android NDK; the committed
-  AAR was used as-is.
+- **`gomobile bind`** for `transport_manager.aar` — needs the Android NDK; the AAR already
+  present in the working tree was used as-is.
 - **Anything against production** — no deploy, no SSH, no DNS, no Telegram call, no
   payment. Deliberately not attempted.
 
@@ -116,29 +139,36 @@ Plain `go vet ./... && go test ./...` works in default module mode without touch
 `go.mod`. Expect to re-run `flutter pub get` and commit the resulting lock file
 deliberately if the Flutter toolchain is upgraded.
 
-## 6. Repository 1 — the open item
+## 6. Repository 1 — resolved on 2026-12-27
 
-`ckgefane-blip/neverdark` is **private**:
+During the first pass the repository was private: `GET /repos/…` returned `404`, an
+unauthenticated `git-upload-pack` probe returned `401`, and `git clone` failed for lack of
+credentials. The owner then made it public.
 
-- `GET https://api.github.com/repos/ckgefane-blip/neverdark` → `404 Not Found`
-- `GET https://github.com/ckgefane-blip/neverdark.git/info/refs?service=git-upload-pack`
-  → `401` (an unauthenticated probe distinguishes "private" from "missing")
-- `git clone` from the sandbox → `fatal: could not read Username for 'https://github.com'`
-- The session's `gh` access is scoped to `Never-dark-production` only, and the sandbox
-  holds no GitHub credential (`/run/base44/app.env` contains one unrelated key).
+Cloned in full (`git clone https://github.com/ckgefane-blip/neverdark.git`, exit 0): 12
+commits, 6 branches, 225 tracked files, 2 tags. Findings:
 
-To close this, one of the following is needed, and then the same investigation can be
-repeated for it:
+- **Every branch head is a commit this tree already has.** `main` and `fix-payment-logic`
+  = `e28ac22`, archived as `source/main`; `payment-implementation-001` = `ba0b8f5`,
+  `muse/menu-tree` = `8f995e9`, `muse/nexus-lab-gates` = `a2d2c77`, `muse/update-available`
+  = `cf9dc5a` — all identical to the `source/*` rows in `archive/…/MANIFEST.tsv`. The two
+  repositories share history; repository 2 is a fork that continued past repository 1.
+- **No file exists only in repository 1** (`diff -rq`, no "Only in" lines).
+- **12 files differ, and repository 1's copy is the older one in every case**: `1m/3m/12m`
+  plan codes instead of the six-month catalogue; the landing page generated inside
+  `landing_ui.go` (1,690 lines) instead of the embedded `landing.html` + `sync-landing.sh`;
+  no `pricing.go`, `apk_meta.go`, `bp_notify.go`, `landing_test.go`,
+  `pay_settings_regression_test.go`; no device tiers, `SetPaidDeviceLimit`,
+  `ErrPayComingSoon` or `CreateOrderForPeriod`; the owner console's JSON textarea instead of
+  the price/ways/details form; `deploy/landing.html` 1,431 lines instead of 2,155; deploy
+  workflow default SSH port 22 instead of 21098. Full table: `docs/PROVENANCE.md` §1.1.
+- Repository 1's deploy work (`deploy/server/neverdark-deploy`, `neverdark-rollback`,
+  `install-deploy-access.sh`, `GITHUB_ACTIONS_SETUP.md`, `PRODUCTION_LAUNCH.md`,
+  `Caddyfile`, `neverdark-backend.service`) is **byte-identical** to this tree's copies, so
+  its Passenger shared-hosting work is already the deployed shape here.
 
-1. Make the repository public (or temporarily public) — read-only clone is enough.
-2. Add `ckgefane-blip/neverdark` to this app's GitHub App installation, so the session's
-   `gh`/git access covers it.
-3. Provide a read-only fine-grained token for that repository through the secure secrets
-   card (never in chat).
-
-Nothing in this tree claims to contain repository 1 material. Once access exists, its
-components should be diffed against the same authoritative branch and the same
-provenance/archive treatment applied.
+Conclusion: importing the later line lost nothing of repository 1. No merge, no overwrite
+and no further import is needed; its branches remain reference material in `archive/`.
 
 ## 7. Secrets, credentials and customer data
 
@@ -189,14 +219,18 @@ From the code and PR #4's own status matrix, not from assumption:
 - `app/pubspec.yaml` says `version: 2.0.0+55` while its own comment and
   `backend/release_info.go` say the shipped build is `2.0.0+39` and `/apk-meta` serves
   build 39. Left unchanged — it is the owner's release decision.
-- Repository 1 material (§6).
+- Two 45 MB AAR binaries cannot be committed here (§5) — regenerate with `gomobile bind`.
 
 ## 10. Confirmations
 
 - **Both source repositories are unchanged.** Repository 2 was only read (`git clone`,
   tarball download, API reads); its `pushed_at` was `2026-12-27T19:05:32Z` before and after
-  the work. Repository 1 was never written to — it could not even be read. No force-push,
-  branch deletion or rewrite was performed anywhere; PR #4 was not merged or modified.
+  the work. Repository 1 was only read: cloned, diffed, and its branch heads re-read with
+  `git ls-remote` at the end of the work — `main`/`fix-payment-logic` `e28ac22`,
+  `muse/menu-tree` `8f995e9`, `muse/nexus-lab-gates` `a2d2c77`,
+  `muse/update-available` `cf9dc5a`, `payment-implementation-001` `ba0b8f5`, all unchanged.
+  Repository 2's `assemble-production-ecosystem` is still `bfa283e`. No force-push, branch
+  deletion or rewrite was performed anywhere; PR #4 was not merged or modified.
 - **No live production operation was performed.** No deploy workflow was dispatched, no
   SSH connection made, no DNS change, no production environment variable touched, no
   Telegram message sent, no payment created, no customer entitlement changed, no payment
