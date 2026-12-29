@@ -19,24 +19,24 @@ const adminDashboardHTML = `<!doctype html>
 <style>
   :root{
     color-scheme:dark;
-    --bg:#090806; --side:#0e0c09; --card:#14120e; --card2:#191611;
-    --border:#2a2318; --gold:#d4a84f; --gold2:#f1d38a; --goldDim:rgba(212,168,79,.16);
-    --text:#f4efe6; --muted:#978e7f; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
+    --bg:#060d10; --side:#0a1418; --card:#0d1a1f; --card2:#10222a;
+    --border:#14262c; --gold:#4fd8eb; --gold2:#8ae8f5; --goldDim:rgba(79,216,235,.14);
+    --text:#e8f3f6; --muted:#7f9aa2; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:radial-gradient(1200px 600px at 75% -10%,rgba(212,168,79,.08),transparent 60%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex}
-  .sidebar{width:236px;background:linear-gradient(180deg,#100e0b 0%,#0b0907 100%);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 14px;position:fixed;top:0;bottom:0;left:0;z-index:30;transition:transform .2s}
-  .brand{display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 0 18px;border-bottom:1px solid rgba(212,168,79,.12);margin-bottom:14px}
-  .logo{width:46px;height:46px;border-radius:50%;border:1.5px solid var(--gold);display:grid;place-items:center;font-weight:800;font-size:20px;color:var(--gold2);background:radial-gradient(circle,rgba(212,168,79,.22),rgba(212,168,79,.03));box-shadow:0 0 18px rgba(212,168,79,.22)}
+  body{margin:0;background:radial-gradient(1200px 600px at 75% -10%,rgba(79,216,235,.10),transparent 60%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex}
+  .sidebar{width:236px;background:linear-gradient(180deg,#0b171c 0%,#060d10 100%);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 14px;position:fixed;top:0;bottom:0;left:0;z-index:30;transition:transform .2s}
+  .brand{display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 0 18px;border-bottom:1px solid rgba(79,216,235,.16);margin-bottom:14px}
+  .logo{width:46px;height:46px;border-radius:50%;border:1.5px solid var(--gold);display:grid;place-items:center;font-weight:800;font-size:20px;color:var(--gold2);background:radial-gradient(circle,rgba(79,216,235,.22),rgba(79,216,235,.04));box-shadow:0 0 18px rgba(79,216,235,.25)}
   .brand-name{letter-spacing:.2em;font-size:12px;font-weight:700;color:var(--gold2)}
   .nav{display:flex;flex-direction:column;gap:4px;overflow-y:auto;flex:1}
   .nav button{background:none;border:1px solid transparent;color:var(--muted);padding:10px 12px;border-radius:10px;display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;cursor:pointer;text-align:left;transition:.15s}
-  .nav button:hover{color:var(--text);background:rgba(255,255,255,.03)}
-  .nav button.active{color:var(--gold2);background:linear-gradient(90deg,rgba(212,168,79,.2),rgba(212,168,79,.04));border-color:rgba(212,168,79,.32)}
+  .nav button:hover{color:var(--text);background:rgba(79,216,235,.06)}
+  .nav button.active{color:var(--gold2);background:linear-gradient(90deg,rgba(79,216,235,.20),rgba(79,216,235,.04));border-color:rgba(79,216,235,.35)}
   .side-foot{margin-top:12px;padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--border);font-size:11.5px}
   .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:6px;box-shadow:0 0 8px var(--ok)}
   .main{flex:1;margin-left:236px;padding:20px 26px 40px;max-width:1380px}
-  .topbar{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid rgba(212,168,79,.16);margin-bottom:18px}
+  .topbar{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid rgba(79,216,235,.18);margin-bottom:18px}
   .title{font-size:21px;font-weight:700;color:var(--gold2);letter-spacing:.02em}
   .subtitle{font-size:12.5px;color:var(--muted);margin-top:2px}
   .top-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -44,37 +44,37 @@ const adminDashboardHTML = `<!doctype html>
   .auth-box{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   input,select,textarea{background:var(--card);border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:8px;font-size:12.5px;outline:none}
   input:focus,textarea:focus{border-color:var(--gold)}
-  .btn{background:linear-gradient(180deg,#e4be6d,#c4943a);color:#141008;border:0;border-radius:9px;padding:8px 13px;font-weight:700;font-size:12.5px;cursor:pointer}
+  .btn{background:linear-gradient(180deg,#5ce0f2,#33c3d8);color:#052830;border:0;border-radius:9px;padding:8px 13px;font-weight:700;font-size:12.5px;cursor:pointer}
   .btn.sec{background:var(--card2);color:var(--text);border:1px solid var(--border)}
   .btn.bad{background:rgba(248,113,113,.15);color:var(--bad);border:1px solid rgba(248,113,113,.38)}
   .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px}
-  .kpi{background:linear-gradient(180deg,#16130f,#110f0c);border:1px solid var(--border);border-radius:14px;padding:15px 16px;position:relative;overflow:hidden}
+  .kpi{background:linear-gradient(180deg,#0f1e24,#0a1519);border:1px solid var(--border);border-radius:14px;padding:15px 16px;position:relative;overflow:hidden}
   .kpi-val{font-size:26px;font-weight:800;color:var(--text);letter-spacing:-.02em}
   .kpi-lbl{font-size:12px;color:var(--muted);margin-top:3px;display:flex;justify-content:space-between}
   .kpi-up{color:var(--ok);font-weight:600}
   .mid-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:14px;margin-bottom:16px}
   .bot-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:14px}
-  .card{background:linear-gradient(180deg,#15120e,#100e0b);border:1px solid var(--border);border-radius:14px;padding:16px}
+  .card{background:linear-gradient(180deg,#0e1d22,#091418);border:1px solid var(--border);border-radius:14px;padding:16px}
   .card-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;font-size:14.5px;font-weight:700;color:var(--text)}
   .chips{display:flex;gap:4px}
   .chip{background:var(--card2);border:1px solid var(--border);color:var(--muted);padding:4px 9px;border-radius:7px;font-size:11px;cursor:pointer}
-  .chip.on{background:var(--gold);color:#141008;border-color:var(--gold);font-weight:700}
+  .chip.on{background:var(--gold);color:#052830;border-color:var(--gold);font-weight:700}
   table{width:100%;border-collapse:collapse;font-size:12.5px}
   th{text-align:left;color:var(--muted);font-weight:600;padding:8px 6px;border-bottom:1px solid var(--border)}
-  td{padding:10px 6px;border-bottom:1px solid rgba(42,35,24,.45)}
-  .avatar{width:28px;height:28px;border-radius:50%;display:inline-grid;place-items:center;background:var(--goldDim);border:1px solid rgba(212,168,79,.35);color:var(--gold2);font-size:11px;font-weight:700;margin-right:8px}
+  td{padding:10px 6px;border-bottom:1px solid rgba(20,38,44,.6)}
+  .avatar{width:28px;height:28px;border-radius:50%;display:inline-grid;place-items:center;background:var(--goldDim);border:1px solid rgba(79,216,235,.38);color:var(--gold2);font-size:11px;font-weight:700;margin-right:8px}
   .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700}
   .b-ok{background:rgba(74,222,128,.14);color:var(--ok)}
   .b-warn{background:rgba(251,191,36,.16);color:var(--warn)}
   .b-bad{background:rgba(248,113,113,.16);color:var(--bad)}
   .b-mut{background:rgba(255,255,255,.07);color:var(--muted)}
   .qa{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-  .qa button{background:linear-gradient(180deg,#1a1610,#13100c);border:1px solid rgba(212,168,79,.3);border-radius:12px;padding:18px 12px;color:var(--text);font-weight:600;font-size:12.5px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:8px;transition:.15s}
-  .qa button:hover{border-color:var(--gold);background:rgba(212,168,79,.1)}
+  .qa button{background:linear-gradient(180deg,#10222a,#0b171c);border:1px solid rgba(79,216,235,.3);border-radius:12px;padding:18px 12px;color:var(--text);font-weight:600;font-size:12.5px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:8px;transition:.15s}
+  .qa button:hover{border-color:var(--gold);background:rgba(79,216,235,.12)}
   .hide{display:none!important}
   .mob-menu{display:none;background:var(--card);border:1px solid var(--border);color:var(--gold2);padding:7px 11px;border-radius:8px;cursor:pointer}
   .claim-card{background:var(--card2);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:10px}
-  .look{background:#0d0c09;border:1px solid var(--border);padding:8px 10px;border-radius:8px;font-size:12px;margin:8px 0}
+  .look{background:#081115;border:1px solid var(--border);padding:8px 10px;border-radius:8px;font-size:12px;margin:8px 0}
   @media(max-width:960px){
     .sidebar{transform:translateX(-100%)}
     .sidebar.open{transform:translateX(0)}
@@ -128,10 +128,10 @@ const adminDashboardHTML = `<!doctype html>
 
     <section id="view-dashboard" class="pane">
       <div class="kpis">
-        <div class="kpi"><div class="kpi-val" id="kUsers">—</div><div class="kpi-lbl"><span>Total Users</span><span class="kpi-up" id="kActive">0 active</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q35,20 70,22 T140,12 T200,4" fill="none" stroke="#d4a84f" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kClaims">—</div><div class="kpi-lbl"><span>Pending Claims</span><span class="kpi-up">10s auto-poll</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,26 Q40,12 90,18 T150,8 T200,10" fill="none" stroke="#d4a84f" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kNodes">—</div><div class="kpi-lbl"><span>Exit Nodes</span><span class="kpi-up">VLESS / Reality</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,18 Q50,16 100,14 T200,10" fill="none" stroke="#d4a84f" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kRev">—</div><div class="kpi-lbl"><span>Confirmed Revenue</span><span class="kpi-up" id="kRevSub">Manual Ledger</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q45,25 95,18 T160,11 T200,3" fill="none" stroke="#d4a84f" stroke-width="2"/></svg></div>
+        <div class="kpi"><div class="kpi-val" id="kUsers">—</div><div class="kpi-lbl"><span>Total Users</span><span class="kpi-up" id="kActive">0 active</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q35,20 70,22 T140,12 T200,4" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
+        <div class="kpi"><div class="kpi-val" id="kClaims">—</div><div class="kpi-lbl"><span>Pending Claims</span><span class="kpi-up">10s auto-poll</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,26 Q40,12 90,18 T150,8 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
+        <div class="kpi"><div class="kpi-val" id="kNodes">—</div><div class="kpi-lbl"><span>Exit Nodes</span><span class="kpi-up">VLESS / Reality</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,18 Q50,16 100,14 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
+        <div class="kpi"><div class="kpi-val" id="kRev">—</div><div class="kpi-lbl"><span>Confirmed Revenue</span><span class="kpi-up" id="kRevSub">Manual Ledger</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q45,25 95,18 T160,11 T200,3" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
       </div>
 
       <div class="mid-grid">
@@ -147,7 +147,7 @@ const adminDashboardHTML = `<!doctype html>
 
         <div class="card">
           <div class="card-h"><span>Global Connection Map</span><span class="badge b-mut" id="mapBadge">0 Nodes</span></div>
-          <svg viewBox="0 0 500 220" width="100%" height="185" style="background:radial-gradient(circle at 55% 45%,rgba(212,168,79,.09),transparent 70%);border-radius:10px">
+          <svg viewBox="0 0 500 220" width="100%" height="185" style="background:radial-gradient(circle at 55% 45%,rgba(79,216,235,.10),transparent 70%);border-radius:10px">
             <g fill="#231e17" stroke="#342b1e" stroke-width="1">
               <path d="M60,55 L135,45 L155,85 L120,115 L75,105 Z"/>
               <path d="M125,125 L165,135 L155,195 L125,190 Z"/>
@@ -156,7 +156,7 @@ const adminDashboardHTML = `<!doctype html>
               <path d="M305,55 L425,50 L440,120 L345,130 L310,95 Z"/>
               <path d="M385,155 L440,155 L445,190 L390,190 Z"/>
             </g>
-            <g id="mapArcs" fill="none" stroke="#d4a84f" stroke-opacity=".5" stroke-width="1.3"></g>
+            <g id="mapArcs" fill="none" stroke="#4fd8eb" stroke-opacity=".55" stroke-width="1.3"></g>
             <g id="mapNodes" fill="#f5d98e"></g>
           </svg>
         </div>
@@ -219,13 +219,13 @@ function renderChart(series){
   });
   const line = pts.map((p,i) => (i===0?'M':'L') + p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
   const area = line + ' L' + pts[pts.length-1].x.toFixed(1) + ',' + oy + ' L' + pts[0].x.toFixed(1) + ',' + oy + ' Z';
-  const dots = pts.map(p => '<circle cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="3.5" fill="#fff2cc" stroke="#d4a84f" stroke-width="1.8"><title>'+p.d.date+': '+p.d.orders+' orders ($'+(p.d.revCents/100).toFixed(2)+')</title></circle>').join('');
-  svg.innerHTML = '<defs><linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d4a84f" stop-opacity="0.38"/><stop offset="100%" stop-color="#d4a84f" stop-opacity="0"/></linearGradient></defs>'
-    + '<g stroke="#262016" stroke-width="1"><line x1="20" y1="25" x2="585" y2="25"/><line x1="20" y1="90" x2="585" y2="90"/><line x1="20" y1="155" x2="585" y2="155"/></g>'
-    + '<text x="16" y="30" fill="#978e7f" font-size="10">'+maxV+'</text><text x="16" y="158" fill="#978e7f" font-size="10">0</text>'
-    + '<path d="'+area+'" fill="url(#gArea)"/><path d="'+line+'" fill="none" stroke="#f1d38a" stroke-width="2.5"/>' + dots
-    + '<text x="25" y="176" fill="#978e7f" font-size="10">'+slice[0].date+'</text>'
-    + '<text x="585" y="176" text-anchor="end" fill="#978e7f" font-size="10">'+slice[slice.length-1].date+'</text>';
+  const dots = pts.map(p => '<circle cx="'+p.x.toFixed(1)+'" cy="'+p.y.toFixed(1)+'" r="3.5" fill="#d9f7fc" stroke="#4fd8eb" stroke-width="1.8"><title>'+p.d.date+': '+p.d.orders+' orders ($'+(p.d.revCents/100).toFixed(2)+')</title></circle>').join('');
+  svg.innerHTML = '<defs><linearGradient id="gArea" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#4fd8eb" stop-opacity="0.38"/><stop offset="100%" stop-color="#4fd8eb" stop-opacity="0"/></linearGradient></defs>'
+    + '<g stroke="#14262c" stroke-width="1"><line x1="20" y1="25" x2="585" y2="25"/><line x1="20" y1="90" x2="585" y2="90"/><line x1="20" y1="155" x2="585" y2="155"/></g>'
+    + '<text x="16" y="30" fill="#7f9aa2" font-size="10">'+maxV+'</text><text x="16" y="158" fill="#7f9aa2" font-size="10">0</text>'
+    + '<path d="'+area+'" fill="url(#gArea)"/><path d="'+line+'" fill="none" stroke="#8ae8f5" stroke-width="2.5"/>' + dots
+    + '<text x="25" y="176" fill="#7f9aa2" font-size="10">'+slice[0].date+'</text>'
+    + '<text x="585" y="176" text-anchor="end" fill="#7f9aa2" font-size="10">'+slice[slice.length-1].date+'</text>';
 }
 
 function renderMap(nodes){
