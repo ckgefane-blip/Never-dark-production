@@ -1110,7 +1110,33 @@ func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, callbac
 			b.sendText(chatID, "Could not create order: "+err.Error())
 			return "pay_order_err"
 		}
+		if ord.Way == "sbp" && ord.CheckoutURL == "" {
+			if cfg := lavaConfigFromEnv(); cfg.readyForInvoice() {
+				if inv, lerr := lavaCreateInvoice(context.Background(), cfg, ord); lerr == nil {
+					if attached, aerr := b.paySvc.AttachProviderInvoice(ord.ID, "lava_top", inv.ID, inv.PaymentURL, inv.Status); aerr == nil {
+						ord = attached
+					}
+				}
+			}
+		}
 		v := b.paySvc.View(ord)
+		planDesc := payPlanLabel(ord.Plan)
+		if ord.Devices > 0 {
+			planDesc = fmt.Sprintf("%s (%d dev) · %s", bpPlanCodeForDevices(ord.Devices), ord.Devices, planDesc)
+		}
+		if v.CheckoutURL != "" {
+			text := fmt.Sprintf(
+				"Order %s created\nPlan: %s\nAmount: %s %s\n\nTap below to complete payment securely via Lava.top SBP checkout.\n\nExpires: %s\nYour subscription activates automatically once payment is verified.",
+				v.Code, planDesc, v.Amount, v.Currency, v.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"),
+			)
+			rows := [][]map[string]string{
+				{{"text": "Pay via Lava.top (SBP)", "url": v.CheckoutURL}},
+				{{"text": "Check status", "callback_data": "pay:status:" + v.ID}},
+				{{"text": "Cancel order", "callback_data": "pay:void:" + v.ID}},
+			}
+			b.sendPayInlineKeyboard(chatID, text, rows)
+			return "pay_order_created"
+		}
 		var destLines []string
 		for k, val := range v.PayTo {
 			if strings.TrimSpace(val) != "" {
@@ -1120,10 +1146,6 @@ func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, callbac
 		dest := strings.Join(destLines, "\n")
 		if dest == "" {
 			dest = "(See Owner Console payment details)"
-		}
-		planDesc := payPlanLabel(ord.Plan)
-		if ord.Devices > 0 {
-			planDesc = fmt.Sprintf("%s (%d dev) · %s", bpPlanCodeForDevices(ord.Devices), ord.Devices, planDesc)
 		}
 		text := fmt.Sprintf(
 			"Order %s created\nPlan: %s\nSend EXACTLY: %s %s\n\nPay to:\n%s\n\nExpires: %s\n\nAfter paying, submit proof:\n/tx %s <payment_reference_or_sender_uid>\n\n%s",

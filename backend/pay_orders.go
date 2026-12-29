@@ -114,9 +114,13 @@ type PayOrder struct {
 	RejectReason   string     `json:"rejectReason,omitempty"`
 	IdempotencyKey string     `json:"idempotencyKey,omitempty"`
 	ReqFingerprint string     `json:"reqFingerprint,omitempty"`
-	RefundStatus   string     `json:"refundStatus,omitempty"` // "" | "review_required" | "refunded"
-	RefundRef      string     `json:"refundRef,omitempty"`
-	RefundDecision string     `json:"refundDecision,omitempty"` // "" | "reversed" | "preserve_entitlement"
+	RefundStatus      string     `json:"refundStatus,omitempty"` // "" | "review_required" | "refunded"
+	RefundRef         string     `json:"refundRef,omitempty"`
+	RefundDecision    string     `json:"refundDecision,omitempty"` // "" | "reversed" | "preserve_entitlement"
+	Provider          string     `json:"provider,omitempty"`       // "" | "lava_top"
+	ProviderInvoiceID string     `json:"providerInvoiceId,omitempty"`
+	CheckoutURL       string     `json:"checkoutUrl,omitempty"`
+	ProviderStatus    string     `json:"providerStatus,omitempty"`
 }
 
 var ErrIdemConflict = errors.New("idempotency key reused with different request")
@@ -203,9 +207,10 @@ type payState struct {
 	Ledger        []PayLedgerRow              `json:"ledger"`
 	Audit         []PayAudit                  `json:"audit"`
 	HashOwner     map[string]string           `json:"hashOwner"` // tx hash -> order id
-	TelegramLinks map[string]*PayTelegramLink `json:"telegramLinks,omitempty"`
-	Notifications []PayNotification           `json:"notifications,omitempty"`
-	Settings      PaySettings                 `json:"settings"`
+	TelegramLinks     map[string]*PayTelegramLink `json:"telegramLinks,omitempty"`
+	Notifications     []PayNotification           `json:"notifications,omitempty"`
+	ProcessedWebhooks map[string]time.Time        `json:"processedWebhooks,omitempty"`
+	Settings          PaySettings                 `json:"settings"`
 }
 
 func defaultPaySettings() PaySettings {
@@ -1921,8 +1926,11 @@ type PayOrderView struct {
 	ShortfallAmount string            `json:"shortfallAmount,omitempty"`
 	RejectReason    string            `json:"rejectReason,omitempty"`
 	EndsAt          *time.Time        `json:"endsAt,omitempty"`
-	PayTo           map[string]string `json:"payTo"`
-	Notice          string            `json:"notice"`
+	PayTo             map[string]string `json:"payTo"`
+	Notice            string            `json:"notice"`
+	Provider          string            `json:"provider,omitempty"`
+	ProviderInvoiceID string            `json:"providerInvoiceId,omitempty"`
+	CheckoutURL       string            `json:"checkoutUrl,omitempty"`
 }
 
 func (s *PayService) View(o PayOrder) PayOrderView {
@@ -1935,6 +1943,9 @@ func (s *PayService) View(o PayOrder) PayOrderView {
 		ExpiresAt: o.ExpiresAt, RejectReason: o.RejectReason, EndsAt: o.EndsAt, Notice: payNotice,
 		CanExtend: o.Status == PayCreated && !o.Extended && now.Before(o.ExpiresAt) && !now.Add(15*time.Minute).Before(o.ExpiresAt),
 		PayTo:     map[string]string{},
+		Provider:          o.Provider,
+		ProviderInvoiceID: o.ProviderInvoiceID,
+		CheckoutURL:       o.CheckoutURL,
 	}
 	if o.ShortfallMinor > 0 && o.Status == PayPartial {
 		v.ShortfallAmount = PayFormat(o.Way, o.ShortfallMinor)

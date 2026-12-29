@@ -1991,7 +1991,14 @@ function renderPay(o){
   var code = document.getElementById('payCode'); if(code) code.textContent = o.code || o.id || '—';
   var amount = document.getElementById('payAmount');
   if(amount) amount.textContent = (o.amount ? o.amount + ' ' + (o.currency || '') : '—');
-  var payto = document.getElementById('payTo'); if(payto) payto.textContent = formatPayTo(o.payTo);
+  var payto = document.getElementById('payTo');
+  if(payto){
+    if(o.checkoutUrl){
+      payto.innerHTML = '<a href="' + String(o.checkoutUrl).replace(/"/g,'&quot;') + '" target="_blank" rel="noopener" class="btn btn-p" style="display:inline-flex;justify-content:center;width:100%;text-align:center">Pay via Lava.top (SBP) ↗</a>';
+    } else {
+      payto.textContent = formatPayTo(o.payTo);
+    }
+  }
   var notice = document.getElementById('payNotice'); if(notice) notice.textContent = o.notice || '';
   setStatus(o);
   startCountdown(o.expiresAt);
