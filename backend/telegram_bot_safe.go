@@ -428,10 +428,10 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 		}
 		if strings.HasPrefix(u.CallbackQuery.Data, "pay:") {
 			if b.paySvc != nil {
-				if chatID != 0 {
-					b.sendText(chatID, "To purchase or renew a plan, open the NEVERDARK app -> Settings -> Account -> Choose plan.")
+				if chatID == 0 {
+					return "pay_callback_no_chat"
 				}
-				return "pay_callback_retired"
+				return b.handlePayServiceCallback(chatID, u.CallbackQuery.From.ID, u.CallbackQuery.Data)
 			}
 			if b.bp != nil && b.bp.cfg.MasterEnabled {
 				acct, linked := b.bp.AccountForTelegram(u.CallbackQuery.From.ID)
@@ -495,7 +495,12 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 	}
 	switch cmd {
 	case "/start":
-		// Even when `/start <orderId>` is sent, payments are OFF: never send an invoice.
+		// Even when `/start <orderId>` is sent, payments are OFF unless configured via PayService.
+		if b.paySvc != nil {
+			msg := "Welcome to NEVERDARK VPN.\n\nCommands:\n/link <code> - Link your NEVERDARK app account\n/plans - View available plans & prices\n/buy - Start a subscription order\n/orders - View your recent orders\n/tx <code> <reference> - Submit payment proof\n/id - Show your Telegram ID\n/terms - Terms of purchase\n/paysupport <message> - Contact support"
+			b.sendText(chatID, msg)
+			return "cmd_start"
+		}
 		b.sendText(chatID, safeBotWelcomePrompt)
 		return "cmd_start"
 	case "/bybitcheck":
@@ -680,8 +685,11 @@ func (b *safeTelegramBot) handleLinkCommand(chatID, userID int64, arg string) st
 func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg string) string {
 	switch cmd {
 	case "/buy", "/plans":
-		b.sendText(chatID, "To purchase or renew a NEVERDARK plan, open the NEVERDARK app -> Settings -> Account -> Choose plan.")
-		return "pay_buy_app"
+		if _, linked := b.paySvc.AccountForTelegram(userID); !linked {
+			b.sendText(chatID, "Link your account first: open NEVERDARK app -> Settings -> Account -> Link Telegram, then send /link <code> here.")
+			return "pay_buy_unlinked"
+		}
+		return b.sendPayServiceCatalogue(chatID)
 	case "/orders":
 		acct, linked := b.paySvc.AccountForTelegram(userID)
 		if !linked {
@@ -722,6 +730,7 @@ func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg
 			b.sendText(chatID, "Could not record payment proof: "+err.Error())
 			return "pay_tx_err"
 		}
+		b.paySvc.DispatchNotifications(b.sendTextErr)
 		b.sendText(chatID, fmt.Sprintf("Order %s updated. Status: %s\nWaiting for owner verification.", updated.Code, updated.Status))
 		return "pay_tx_ok"
 	case "/pending":
@@ -765,12 +774,37 @@ func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg
 			b.sendText(chatID, "Cannot confirm "+ord.Code+": "+err.Error())
 			return "pay_done_err"
 		}
+		b.paySvc.DispatchNotifications(b.sendTextErr)
 		expLine := ""
 		if res.EndsAt != nil && !res.EndsAt.IsZero() {
 			expLine = "\nExpires: " + res.EndsAt.UTC().Format("2006-01-02 15:04 UTC")
 		}
 		b.sendText(chatID, fmt.Sprintf("Order %s confirmed (%s, %d days).%s", res.Code, res.Plan, res.CreditedDays, expLine))
 		return "pay_done_ok"
+	case "/reject":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "pay_admin_denied"
+		}
+		target, reason, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		reason = strings.TrimSpace(reason)
+		if target == "" || reason == "" {
+			b.sendText(chatID, "Usage: /reject <order_id_or_code> <reason>")
+			return "pay_reject_usage"
+		}
+		ord, err := b.paySvc.FindOrder(target)
+		if err != nil {
+			b.sendText(chatID, "Order not found: "+target)
+			return "pay_reject_not_found"
+		}
+		res, err := b.paySvc.Reject(ord.ID, "owner-tg", reason)
+		if err != nil {
+			b.sendText(chatID, "Cannot reject "+ord.Code+": "+err.Error())
+			return "pay_reject_err"
+		}
+		b.paySvc.DispatchNotifications(b.sendTextErr)
+		b.sendText(chatID, fmt.Sprintf("Order %s rejected: %s", res.Code, reason))
+		return "pay_reject_ok"
 	case "/refund":
 		if !b.isAdminUser(userID) {
 			b.sendText(chatID, "Owner command.")
@@ -796,6 +830,7 @@ func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg
 			b.sendText(chatID, "Cannot refund "+ord.Code+": "+err.Error())
 			return "pay_refund_err"
 		}
+		b.paySvc.DispatchNotifications(b.sendTextErr)
 		b.sendText(chatID, fmt.Sprintf("Order %s marked REFUNDED.", res.Code))
 		return "pay_refund_ok"
 	case "/reply":
@@ -814,6 +849,315 @@ func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg
 		return "pay_reply_ok"
 	}
 	return ""
+}
+
+func (b *safeTelegramBot) sendPayInlineKeyboard(chatID int64, text string, rows [][]map[string]string) {
+	payload := map[string]any{
+		"chat_id": chatID,
+		"text":    sanitizeBotText(text, b.token),
+	}
+	if len(rows) > 0 {
+		payload["reply_markup"] = map[string]any{"inline_keyboard": rows}
+	}
+	b.postJSON("sendMessage", payload)
+}
+
+func payWayLabel(way string) string {
+	switch way {
+	case "usdt":
+		return "USDT (Bybit UID)"
+	case "sbp":
+		return "SBP (RUB)"
+	case "ngn":
+		return "Bank Transfer (NGN)"
+	default:
+		return strings.ToUpper(way)
+	}
+}
+
+func payPlanLabel(plan string) string {
+	switch plan {
+	case "1m":
+		return "1 month (30 days)"
+	case "3m":
+		return "3 months (90 days)"
+	case "12m":
+		return "12 months (365 days)"
+	default:
+		return plan
+	}
+}
+
+func payOperationalWays(st PaySettings, devices int, plan string) []string {
+	var out []string
+	for _, way := range []string{"sbp", "usdt", "ngn"} {
+		if !st.WaysOn[way] {
+			continue
+		}
+		if way == "usdt" && len(usdtNetworksReady(st.Details["usdt"])) == 0 {
+			continue
+		}
+		if way == "sbp" || way == "ngn" {
+			if len(st.Details[way]) == 0 {
+				continue
+			}
+		}
+		var price int64
+		if devices > 0 {
+			if bp, ok := st.TierPrices[devices]; ok {
+				if bw, ok := bp[plan]; ok {
+					price = bw[way]
+				}
+			}
+		} else {
+			price = st.Prices[plan][way]
+		}
+		if price <= 0 {
+			continue
+		}
+		out = append(out, way)
+	}
+	return out
+}
+
+func (b *safeTelegramBot) sendPayServiceCatalogue(chatID int64) string {
+	st := b.paySvc.Settings()
+	var rows [][]map[string]string
+	var lines []string
+
+	// Prefer configured device-tier plans when present in TierPrices.
+	for _, dev := range []int{1, 3, 5, 10} {
+		hasAny := false
+		for _, plan := range []string{"1m", "3m", "12m"} {
+			if len(payOperationalWays(st, dev, plan)) > 0 {
+				hasAny = true
+				break
+			}
+		}
+		if !hasAny {
+			continue
+		}
+		label := fmt.Sprintf("%s (%d devices)", bpPlanCodeForDevices(dev), dev)
+		if dev == 1 {
+			label = fmt.Sprintf("%s (1 device)", bpPlanCodeForDevices(dev))
+		}
+		lines = append(lines, "• "+label)
+		rows = append(rows, []map[string]string{{
+			"text":          label,
+			"callback_data": fmt.Sprintf("pay:tier:%d", dev),
+		}})
+	}
+	if len(rows) > 0 {
+		b.sendPayInlineKeyboard(chatID, "Choose a NEVERDARK plan:\n"+strings.Join(lines, "\n"), rows)
+		return "pay_buy_menu"
+	}
+
+	// Fall back to configured flat duration plans (Prices).
+	for _, plan := range []string{"1m", "3m", "12m"} {
+		ways := payOperationalWays(st, 0, plan)
+		if len(ways) == 0 {
+			continue
+		}
+		var priceParts []string
+		for _, w := range ways {
+			priceParts = append(priceParts, PayFormat(w, st.Prices[plan][w])+" "+payWays[w].Currency)
+		}
+		label := fmt.Sprintf("%s — %s", payPlanLabel(plan), strings.Join(priceParts, " / "))
+		lines = append(lines, "• "+label)
+		rows = append(rows, []map[string]string{{
+			"text":          label,
+			"callback_data": "pay:plan:" + plan,
+		}})
+	}
+	if len(rows) == 0 {
+		b.sendText(chatID, "No payment methods are currently enabled. Please try again later or contact /paysupport.")
+		return "pay_buy_unavailable"
+	}
+	b.sendPayInlineKeyboard(chatID, "Choose a NEVERDARK plan:\n"+strings.Join(lines, "\n"), rows)
+	return "pay_buy_menu"
+}
+
+func (b *safeTelegramBot) sendPayWaysMenu(chatID int64, devices int, plan string) string {
+	st := b.paySvc.Settings()
+	ways := payOperationalWays(st, devices, plan)
+	if len(ways) == 0 {
+		b.sendText(chatID, "This plan has no payment methods enabled right now. Choose another plan with /buy.")
+		return "pay_ways_unavailable"
+	}
+	var rows [][]map[string]string
+	for _, way := range ways {
+		var price int64
+		if devices > 0 {
+			price = st.TierPrices[devices][plan][way]
+		} else {
+			price = st.Prices[plan][way]
+		}
+		amt := PayFormat(way, price) + " " + payWays[way].Currency
+		if way == "usdt" {
+			nets := usdtNetworksReady(st.Details["usdt"])
+			for _, net := range nets {
+				label := fmt.Sprintf("%s · %s", payWayLabel(way), amt)
+				rows = append(rows, []map[string]string{{
+					"text":          label,
+					"callback_data": fmt.Sprintf("pay:create:%d:%s:%s:%s", devices, plan, way, net),
+				}})
+			}
+			continue
+		}
+		label := fmt.Sprintf("%s · %s", payWayLabel(way), amt)
+		rows = append(rows, []map[string]string{{
+			"text":          label,
+			"callback_data": fmt.Sprintf("pay:create:%d:%s:%s", devices, plan, way),
+		}})
+	}
+	rows = append(rows, []map[string]string{{
+		"text":          "« Back to plans",
+		"callback_data": "pay:tiers",
+	}})
+	header := payPlanLabel(plan)
+	if devices > 0 {
+		header = fmt.Sprintf("%s (%d dev) · %s", bpPlanCodeForDevices(devices), devices, payPlanLabel(plan))
+	}
+	b.sendPayInlineKeyboard(chatID, header+"\nChoose a payment method:", rows)
+	return "pay_ways_menu"
+}
+
+func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, data string) string {
+	acct, linked := b.paySvc.AccountForTelegram(userID)
+	if !linked {
+		b.sendText(chatID, "Link your account first: open NEVERDARK app -> Settings -> Account -> Link Telegram, then send /link <code> here.")
+		return "pay_callback_unlinked"
+	}
+	parts := strings.Split(data, ":")
+	if len(parts) < 2 {
+		return "pay_callback_invalid"
+	}
+	switch parts[1] {
+	case "tiers":
+		return b.sendPayServiceCatalogue(chatID)
+	case "tier":
+		if len(parts) < 3 {
+			return "pay_callback_invalid"
+		}
+		dev, err := strconv.Atoi(parts[2])
+		if err != nil || dev <= 0 {
+			return "pay_callback_invalid"
+		}
+		st := b.paySvc.Settings()
+		var rows [][]map[string]string
+		for _, plan := range []string{"1m", "3m", "12m"} {
+			ways := payOperationalWays(st, dev, plan)
+			if len(ways) == 0 {
+				continue
+			}
+			var partsList []string
+			for _, w := range ways {
+				partsList = append(partsList, PayFormat(w, st.TierPrices[dev][plan][w])+" "+payWays[w].Currency)
+			}
+			rows = append(rows, []map[string]string{{
+				"text":          fmt.Sprintf("%s — %s", payPlanLabel(plan), strings.Join(partsList, " / ")),
+				"callback_data": fmt.Sprintf("pay:dur:%d:%s", dev, plan),
+			}})
+		}
+		if len(rows) == 0 {
+			b.sendText(chatID, "No durations are configured for this tier yet.")
+			return "pay_tier_unavailable"
+		}
+		rows = append(rows, []map[string]string{{
+			"text":          "« Back to plans",
+			"callback_data": "pay:tiers",
+		}})
+		b.sendPayInlineKeyboard(chatID, fmt.Sprintf("%s (%d devices) — choose duration:", bpPlanCodeForDevices(dev), dev), rows)
+		return "pay_tier_menu"
+	case "plan":
+		if len(parts) < 3 {
+			return "pay_callback_invalid"
+		}
+		return b.sendPayWaysMenu(chatID, 0, parts[2])
+	case "dur":
+		if len(parts) < 4 {
+			return "pay_callback_invalid"
+		}
+		dev, err := strconv.Atoi(parts[2])
+		if err != nil || dev <= 0 {
+			return "pay_callback_invalid"
+		}
+		return b.sendPayWaysMenu(chatID, dev, parts[3])
+	case "create":
+		if len(parts) < 5 {
+			return "pay_callback_invalid"
+		}
+		dev, err := strconv.Atoi(parts[2])
+		if err != nil || dev < 0 {
+			return "pay_callback_invalid"
+		}
+		plan, way := parts[3], parts[4]
+		network := ""
+		if len(parts) >= 6 {
+			network = parts[5]
+		}
+		ord, err := b.paySvc.CreateOrderForProduct(acct, plan, way, network, dev)
+		if err != nil {
+			b.sendText(chatID, "Could not create order: "+err.Error())
+			return "pay_order_err"
+		}
+		v := b.paySvc.View(ord)
+		var destLines []string
+		for k, val := range v.PayTo {
+			if strings.TrimSpace(val) != "" {
+				destLines = append(destLines, fmt.Sprintf("%s: %s", k, val))
+			}
+		}
+		dest := strings.Join(destLines, "\n")
+		if dest == "" {
+			dest = "(See Owner Console payment details)"
+		}
+		planDesc := payPlanLabel(ord.Plan)
+		if ord.Devices > 0 {
+			planDesc = fmt.Sprintf("%s (%d dev) · %s", bpPlanCodeForDevices(ord.Devices), ord.Devices, planDesc)
+		}
+		text := fmt.Sprintf(
+			"Order %s created\nPlan: %s\nSend EXACTLY: %s %s\n\nPay to:\n%s\n\nExpires: %s\n\nAfter paying, submit proof:\n/tx %s <payment_reference_or_sender_uid>\n\n%s",
+			v.Code, planDesc, v.Amount, v.Currency, dest, v.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC"), v.Code, v.Notice,
+		)
+		rows := [][]map[string]string{
+			{{"text": "Check status", "callback_data": "pay:status:" + v.ID}},
+			{{"text": "Cancel order", "callback_data": "pay:void:" + v.ID}},
+		}
+		b.sendPayInlineKeyboard(chatID, text, rows)
+		return "pay_order_created"
+	case "status":
+		if len(parts) < 3 {
+			return "pay_callback_invalid"
+		}
+		ord, err := b.paySvc.Get(parts[2], acct)
+		if err != nil {
+			b.sendText(chatID, "Order not found for your linked account.")
+			return "pay_status_not_found"
+		}
+		msg := fmt.Sprintf("Order %s\nPlan: %s\nAmount: %s %s\nStatus: %s", ord.Code, payPlanLabel(ord.Plan), PayFormat(ord.Way, ord.TotalMinor), ord.Currency, ord.Status)
+		if ord.EndsAt != nil && !ord.EndsAt.IsZero() {
+			msg += "\nActive until: " + ord.EndsAt.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		if ord.RejectReason != "" {
+			msg += "\nReason: " + ord.RejectReason
+		}
+		b.sendText(chatID, msg)
+		return "pay_status"
+	case "void":
+		if len(parts) < 3 {
+			return "pay_callback_invalid"
+		}
+		ord, err := b.paySvc.Void(parts[2], acct)
+		if err != nil {
+			b.sendText(chatID, "Cannot cancel order: "+err.Error())
+			return "pay_void_err"
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s cancelled.", ord.Code))
+		return "pay_void_ok"
+	default:
+		return "pay_callback_invalid"
+	}
 }
 
 func (b *safeTelegramBot) handleBlueprintCommand(chatID, userID int64, cmd, arg string) string {

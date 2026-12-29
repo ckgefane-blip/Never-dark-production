@@ -207,9 +207,9 @@ func TestWU6UnifiedTelegramCommandsAndAuth(t *testing.T) {
 		t.Fatalf("expected linked=true tg=50001, got %+v", stBody)
 	}
 
-	// /buy directs customer to the App.
-	if kind := bot.handleUpdate(makeTGTextUpdate(3, 50001, "/buy")); kind != "pay_buy_app" {
-		t.Fatalf("expected pay_buy_app, got %q", kind)
+	// /buy opens the interactive PayService catalogue menu.
+	if kind := bot.handleUpdate(makeTGTextUpdate(3, 50001, "/buy")); kind != "pay_buy_menu" {
+		t.Fatalf("expected pay_buy_menu, got %q", kind)
 	}
 
 	// Create order for A and order for B directly in PayService.
