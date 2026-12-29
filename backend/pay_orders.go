@@ -1865,11 +1865,30 @@ func (s *PayService) UpdateSettings(actor string, fn func(*PaySettings)) error {
 		if _, ok := payWays[way]; !ok {
 			return ErrPayBadSettings
 		}
-		if on { // a way can only be switched on when all three prices are set
+		if on { // a way can only be switched on when it has legacy Prices or at least one TierPrices entry
+			hasLegacyAll := true
 			for plan := range payPlanDays {
 				if c.Prices[plan][way] <= 0 {
-					return ErrPayBadSettings
+					hasLegacyAll = false
+					break
 				}
+			}
+			hasTier := false
+			if !hasLegacyAll {
+				for _, byPlan := range c.TierPrices {
+					for _, byWay := range byPlan {
+						if byWay[way] > 0 {
+							hasTier = true
+							break
+						}
+					}
+					if hasTier {
+						break
+					}
+				}
+			}
+			if !hasLegacyAll && !hasTier {
+				return ErrPayBadSettings
 			}
 		}
 	}

@@ -1883,7 +1883,7 @@ function generateOrder(){
   var plan = planOf(checkoutPlan);
   if(!isWired(plan, curPeriod, curCurrency)){ renderOrderSummary(); return; }
   var method = methodOf(curCurrency);
-  var body = { plan: checkoutPlan, period: curPeriod, way: method ? method.code : '' };
+  var body = { plan: curPeriod, devices: plan ? plan.devices : 0, way: method ? method.code : '' };
   if(method && method.code === 'usdt') body.network = 'bybit_uid';
   var btn = document.getElementById('coGenerate');
   if(btn) btn.disabled = true;

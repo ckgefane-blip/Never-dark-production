@@ -58,14 +58,13 @@ type pricePeriod struct {
 	Enabled     bool   `json:"enabled"`
 }
 
-// The period codes are the ones the payment engine and the app already sell
-// (payPlanDays: 1m, 6m, 12m). All three are wired: a period's price is the
-// monthly catalogue price for the device tier times its months, minus the
-// period discount — the same formula the app's checkout uses (6m/12m: 10%/20%).
+// The period codes match the single authoritative payment engine (payPlanDays:
+// 1m, 3m, 12m). Prices come strictly from PaySettings.TierPrices[devices][plan][way]
+// when configured in Admin Console; nothing is invented or converted.
 var landingPeriods = []pricePeriod{
 	{Code: "1m", Label: "1 month", Months: 1, Days: 30, DiscountPct: 0, Enabled: true},
-	{Code: "6m", Label: "6 months", Months: 6, Days: 180, DiscountPct: 10, Enabled: true},
-	{Code: "12m", Label: "12 months", Months: 12, Days: 365, DiscountPct: 20, Enabled: true},
+	{Code: "3m", Label: "3 months", Months: 3, Days: 90, DiscountPct: 0, Enabled: true},
+	{Code: "12m", Label: "12 months", Months: 12, Days: 365, DiscountPct: 0, Enabled: true},
 }
 
 // periodPriceMinor is the total for one billing period from the monthly price:
@@ -153,9 +152,28 @@ func priceMethodEnabled(st PaySettings, way string) bool {
 	case "sbp":
 		return strings.TrimSpace(st.Details["sbp"]["phone"]) != ""
 	case "ngn":
-		return strings.TrimSpace(st.Details["ngn"]["account_number"]) != ""
+		d := st.Details["ngn"]
+		return strings.TrimSpace(d["account_number"]) != "" || strings.TrimSpace(d["account"]) != ""
 	}
 	return false
+}
+
+// tierPeriodPriceMinor returns the exact authoritative price in minor units
+// configured for (devices, period, currency) in PaySettings.TierPrices.
+// Returns 0 when not configured so no unconfigured offer is ever marked wired.
+func tierPeriodPriceMinor(st PaySettings, devices int, period, currency string) int64 {
+	cur, ok := landingCurrency(currency)
+	if !ok || cur.Method == "" {
+		return 0
+	}
+	if byPlan, ok := st.TierPrices[devices]; ok {
+		if byWay, ok := byPlan[period]; ok {
+			if minor := byWay[cur.Method]; minor > 0 {
+				return minor
+			}
+		}
+	}
+	return 0
 }
 
 // priceQuote is one plan + period + currency answer for the landing page and for
@@ -188,11 +206,17 @@ func priceQuoteFor(st PaySettings, plan, period, currency string) (q priceQuote,
 		return priceQuote{}, false
 	}
 	q.Method = cur.Method
-	q.PriceMinor = periodPriceMinor(cataloguePricesFor(st, pl.Code, pl.Devices)[currency], per)
+	if tp := tierPeriodPriceMinor(st, pl.Devices, per.Code, currency); tp > 0 {
+		q.PriceMinor = tp
+	} else if per.Code == "1m" {
+		// Built-in reference price only (never wired unless TierPrices + method details exist).
+		q.PriceMinor = cataloguePricesFor(st, pl.Code, pl.Devices)[currency]
+	}
+	hasAuthoritativePrice := tierPeriodPriceMinor(st, pl.Devices, per.Code, currency) > 0
 	switch {
 	case !per.Enabled:
 		q.Reason = "coming_soon"
-	case q.PriceMinor <= 0:
+	case !hasAuthoritativePrice:
 		q.Reason = "no_price"
 	case cur.Method == "":
 		q.Reason = "no_method"
@@ -257,6 +281,11 @@ func (s *Server) pricingCatalogue() pricingCatalogue {
 	}
 	for _, p := range landingPricePlans {
 		monthly := cataloguePricesFor(st, p.Code, p.Devices)
+		for _, c := range landingCurrencies {
+			if tp := tierPeriodPriceMinor(st, p.Devices, "1m", c.Code); tp > 0 {
+				monthly[c.Code] = tp
+			}
+		}
 		view := pricingPlanView{
 			Code:         p.Code,
 			Name:         p.Name,
@@ -271,7 +300,11 @@ func (s *Server) pricingCatalogue() pricingCatalogue {
 			prices := map[string]int64{}
 			wired := map[string]bool{}
 			for _, c := range landingCurrencies {
-				prices[c.Code] = periodPriceMinor(monthly[c.Code], per)
+				if tp := tierPeriodPriceMinor(st, p.Devices, per.Code, c.Code); tp > 0 {
+					prices[c.Code] = tp
+				} else if per.Code == "1m" && monthly[c.Code] > 0 {
+					prices[c.Code] = monthly[c.Code]
+				}
 				q, _ := priceQuoteFor(st, p.Code, per.Code, c.Code)
 				wired[c.Code] = q.Wired
 			}

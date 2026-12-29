@@ -41,7 +41,7 @@ func TestPricingCatalogueListsEverythingUnhidden(t *testing.T) {
 		}
 	}
 	for _, p := range cat.Plans {
-		for _, period := range []string{"1m", "6m", "12m"} {
+		for _, period := range []string{"1m", "3m", "12m"} {
 			if _, ok := p.Wired[period]; !ok {
 				t.Fatalf("%s has no wired map for %s", p.Code, period)
 			}
@@ -93,7 +93,7 @@ func TestOrderHTTPRefusesUnwiredPeriod(t *testing.T) {
 }
 
 // The device-tier prices are exactly the ones the price source of truth serves,
-// and the periods are the ones the payment engine sells (1m, 6m, 12m).
+// and the periods match the single payment engine (1m, 3m, 12m).
 func TestCatalogueMatchesPriceSourceOfTruth(t *testing.T) {
 	want := map[string]int64{"solo": 14999, "plus": 35999, "family": 52499, "max": 89999}
 	for code, minor := range want {
@@ -109,20 +109,14 @@ func TestCatalogueMatchesPriceSourceOfTruth(t *testing.T) {
 	for _, p := range landingPeriods {
 		codes = append(codes, p.Code)
 	}
-	if strings.Join(codes, ",") != "1m,6m,12m" {
-		t.Fatalf("periods = %v, want 1m,6m,12m", codes)
+	if strings.Join(codes, ",") != "1m,3m,12m" {
+		t.Fatalf("periods = %v, want 1m,3m,12m", codes)
 	}
-	for _, code := range []string{"1m", "6m", "12m"} {
+	for _, code := range []string{"1m", "3m", "12m"} {
 		per, _ := pricePeriodByCode(code)
 		if !per.Enabled {
 			t.Fatalf("%s must be wired to the landing checkout", code)
 		}
-	}
-	if got := periodPriceMinor(14999, mustPeriod(t, "6m")); got != 80994 {
-		t.Fatalf("solo 6m price = %d, want 80994", got)
-	}
-	if got := periodPriceMinor(14999, mustPeriod(t, "12m")); got != 143990 {
-		t.Fatalf("solo 12m price = %d, want 143990", got)
 	}
 }
 
@@ -168,7 +162,7 @@ func TestPublicCatalogServesPricingForLanding(t *testing.T) {
 		if p.Prices["RUB"] != want[p.Code] {
 			t.Fatalf("%s RUB = %d, want %d", p.Code, p.Prices["RUB"], want[p.Code])
 		}
-		for _, period := range []string{"1m", "6m", "12m"} {
+		for _, period := range []string{"1m", "3m", "12m"} {
 			for _, cur := range []string{"RUB", "USD", "NGN", "USDT"} {
 				if _, ok := p.Wired[period][cur]; !ok {
 					t.Fatalf("%s/%s has no wired flag for %s", p.Code, period, cur)
@@ -178,9 +172,6 @@ func TestPublicCatalogServesPricingForLanding(t *testing.T) {
 					t.Fatalf("%s/%s/%s is wired without receiving details", p.Code, period, cur)
 				}
 			}
-		}
-		if p.PeriodPrices["6m"]["RUB"] != p.Prices["RUB"]*6*90/100 {
-			t.Fatalf("%s 6m RUB = %d, want 6-month discount price", p.Code, p.PeriodPrices["6m"]["RUB"])
 		}
 	}
 	if len(got.Pricing.Periods) != 3 || !got.Pricing.Periods[0].Enabled {
@@ -235,6 +226,78 @@ func mustPeriod(t *testing.T, code string) pricePeriod {
 		t.Fatalf("period %s missing", code)
 	}
 	return per
+}
+
+// Proves that Admin Console settings (TierPrices + WaysOn + Details) synchronize
+// identically across Landing Page (/v1/public/catalog), PayService orders, and Telegram.
+func TestCommercialSyncLandingAdminTelegram(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(store)
+	if srv.paySvc == nil {
+		t.Fatalf("paySvc nil: %v", srv.payInitErr)
+	}
+	if err := srv.paySvc.UpdateSettings("owner", func(p *PaySettings) {
+		p.WaysOn["sbp"] = true
+		p.WaysOn["usdt"] = true
+		p.WaysOn["ngn"] = true
+		p.Details["sbp"] = map[string]string{"phone": "+79990001122", "bank": "T-Bank", "recipient": "OTSI"}
+		p.Details["usdt"] = map[string]string{"bybit_uid": "777888999"}
+		p.Details["ngn"] = map[string]string{"account": "0123456789", "bank": "GTBank", "recipient": "OTSI"}
+		p.TierPrices = map[int]map[string]map[string]int64{
+			3: {
+				"1m":  {"sbp": 35999, "usdt": 4000000, "ngn": 5000},
+				"3m":  {"sbp": 99999},
+				"12m": {"sbp": 349999},
+			},
+		}
+	}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+
+	cat := srv.pricingCatalogue()
+	var plus *pricingPlanView
+	for i := range cat.Plans {
+		if cat.Plans[i].Devices == 3 {
+			plus = &cat.Plans[i]
+			break
+		}
+	}
+	if plus == nil {
+		t.Fatal("plus (3 dev) tier missing")
+	}
+	if !plus.Wired["1m"]["RUB"] || !plus.Wired["1m"]["USDT"] || !plus.Wired["1m"]["NGN"] {
+		t.Fatalf("expected RUB/USDT/NGN wired for plus 1m, got %+v", plus.Wired["1m"])
+	}
+	if plus.PeriodPrices["3m"]["RUB"] != 99999 || !plus.Wired["3m"]["RUB"] {
+		t.Fatalf("landing 3m RUB out of sync: price=%d wired=%v", plus.PeriodPrices["3m"]["RUB"], plus.Wired["3m"]["RUB"])
+	}
+	if plus.Wired["3m"]["USDT"] {
+		t.Fatal("unconfigured 3m USDT must NOT be wired on landing")
+	}
+
+	// Telegram sees the exact same operational methods and prices.
+	st := srv.paySvc.Settings()
+	ways1m := payOperationalWays(st, 3, "1m")
+	if len(ways1m) != 3 {
+		t.Fatalf("telegram ways for 3/1m = %v, want 3", ways1m)
+	}
+	ways3m := payOperationalWays(st, 3, "3m")
+	if len(ways3m) != 1 || ways3m[0] != "sbp" {
+		t.Fatalf("telegram ways for 3/3m = %v, want [sbp]", ways3m)
+	}
+
+	// Order creation charges the exact same minor-unit base price (+ unique offset).
+	acc := store.RegisterAccount("dev-sync", "Phone", "android")
+	ord, err := srv.paySvc.CreateOrderForProduct(acc.Key, "3m", "sbp", "", 3)
+	if err != nil {
+		t.Fatalf("CreateOrderForProduct: %v", err)
+	}
+	if ord.BaseMinor != 99999 || ord.Days != 90 || ord.Devices != 3 {
+		t.Fatalf("order out of sync: %+v", ord)
+	}
 }
 
 
