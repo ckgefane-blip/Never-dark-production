@@ -42,16 +42,6 @@ class PayController extends ChangeNotifier {
     }
   }
 
-  String _idemKeyFor(int devices, String currency, String method) {
-    final sig = '$accountKey:$devices:$currency:$method';
-    if (_pendingIdemSig != sig || _pendingIdemKey.isEmpty) {
-      _pendingIdemSig = sig;
-      _pendingIdemKey =
-          'app-$devices-$currency-$method-${DateTime.now().microsecondsSinceEpoch}';
-    }
-    return _pendingIdemKey;
-  }
-
   Future<void> clearCompletedOrder() async {
     stopPolling();
     currentOrder = null;

@@ -20,6 +20,8 @@ node_modules/
 build/
 *.apk
 *.aab
+*.aar
+*-sources.jar
 /backend/neverdark-backend-linux*
 /backend/backend
 /backend/backend.exe

@@ -1,0 +1,108 @@
+name: CI Build & Race Test
+
+on:
+  push:
+    branches:
+      - consolidate-project-repos
+  pull_request:
+    branches:
+      - main
+      - consolidate-project-repos
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  go-race-test:
+    name: Go Race Test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+
+      - name: go vet (backend)
+        working-directory: backend
+        run: go vet ./...
+
+      - name: go build (backend)
+        working-directory: backend
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o "$GITHUB_WORKSPACE/neverdark-backend" .
+          sha256sum "$GITHUB_WORKSPACE/neverdark-backend" > "$GITHUB_WORKSPACE/neverdark-backend.sha256"
+
+      - name: go test -race (backend)
+        working-directory: backend
+        run: go test -race -count=1 ./...
+
+      - name: Upload Linux backend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neverdark-backend-linux-${{ github.sha }}
+          path: |
+            neverdark-backend
+            neverdark-backend.sha256
+          retention-days: 7
+
+  flutter-android-build:
+    name: Transport AAR, Flutter Analyze & APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 28.2.13676358
+        run: sdkmanager "ndk;28.2.13676358"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: transport-manager/go.mod
+
+      - name: Install gomobile & gobind
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@47699113848a
+          go install golang.org/x/mobile/cmd/gobind@47699113848a
+          gomobile init
+
+      - name: Build transport_manager.aar reproducibly
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: |
+          chmod +x scripts/build-transport-manager.sh
+          ./scripts/build-transport-manager.sh
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: Flutter analyze
+        working-directory: app
+        run: flutter analyze --no-fatal-infos
+
+      - name: Flutter test
+        working-directory: app
+        run: flutter test test/unified_payment_flow_test.dart test/telegram_link_card_test.dart test/menu_tree_test.dart
+
+      - name: Build Android APK (release)
+        working-directory: app
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: neverdark-apk-${{ github.sha }}
+          path: app/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 7

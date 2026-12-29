@@ -319,32 +319,6 @@ class _CheckoutPlanScreenState extends State<CheckoutPlanScreen>
     }
   }
 
-  String? _bpFormattedPrice(int devices, String cur) {
-    final bp = widget.controller.bpCatalog;
-    if (bp == null) return null;
-    for (final p in bp.plans) {
-      if (p.devices == devices) {
-        final raw = p.prices[cur];
-        if (raw == null || raw.isEmpty) return null;
-        switch (cur) {
-          case 'USD':
-            return '\$$raw';
-          case 'NGN':
-            return '₦$raw';
-          case 'USDT':
-            final parts = raw.split('.');
-            final trimmedFrac = parts.length == 2
-                ? parts[1].replaceFirst(RegExp(r'0+$'), '').padRight(2, '0')
-                : '00';
-            return '${parts[0]}.$trimmedFrac USDT';
-          default:
-            return '$raw $cur';
-        }
-      }
-    }
-    return null;
-  }
-
   String _formatTierPrice(_Tier tier) {
     final cur = _catalogCurrencyKey();
     final ru = widget.langCode == 'ru';
