@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,11 +23,7 @@ var (
 	safeBotStartOnce     sync.Once
 	safeBotDefaultTerms  = "NEVERDARK VPN Terms:\nSubscriptions grant access for the selected plan period and device limit. Support and refund requests are handled manually via /paysupport."
 	safeBotWelcomePrompt = "Welcome to NEVERDARK VPN.\n\nPlans and payments are currently handled in the NEVERDARK app (Settings -> Account -> Choose plan).\n\nCommands:\n/id - Show your Telegram ID\n/terms - Terms of purchase\n/paysupport <message> - Contact support"
-	safeBotHelpReply     = "Unknown command or message.\nSend /start for info, /id for your Telegram ID, /plans to buy, /link CODE to link your account, /terms for terms, or /paysupport <message> for help."
-
-	// safeBotPayWelcomePrompt is used only while bot payments are enabled
-	// (PAYMENTS_V2_ENABLED=1 and a provider flag on).
-	safeBotPayWelcomePrompt = "Welcome to NEVERDARK VPN.\n\nCommands:\n/plans - Choose a plan and pay\n/link CODE - Link your NEVERDARK account\n/id - Show your Telegram ID\n/terms - Terms of purchase\n/paysupport <message> - Contact support"
+	safeBotHelpReply     = "Unknown command or message.\nSend /start for info, /id for your Telegram ID, /terms for terms, or /paysupport <message> for help."
 )
 
 type safeTGUpdate struct {
@@ -104,9 +101,11 @@ type safeTelegramBot struct {
 	offset       int64
 	lastUpdateAt time.Time
 	stars        *starsState
+	bp           *bpService
+	paySvc       *PayService
 	paymentsOn   bool
-	bp           *bpService // blueprint pay: callbacks; flag-gated in dispatch
 	logf         func(format string, args ...any)
+	notifyOnce   sync.Once
 }
 
 // botPaymentsEnabled keeps all bot payment, invoice, and grant paths disabled
@@ -135,6 +134,12 @@ func sanitizeBotText(s, token string) string {
 // StartSafeTelegramBotIfConfigured starts a single long-polling worker for the
 // production-safe informational and support commands while payments remain OFF.
 func StartSafeTelegramBotIfConfigured(store *Store) {
+	StartTelegramBotWithPayService(store, nil, nil)
+}
+
+// StartTelegramBotWithPayService starts the single @neverdark_vpn_bot poller
+// and (when paySvc is non-nil) its managed durable notification outbox worker.
+func StartTelegramBotWithPayService(store *Store, paySvc *PayService, stop <-chan struct{}) {
 	if os.Getenv("TELEGRAM_STARS_TEST_ENABLED") == "true" {
 		if store == nil || strings.TrimSpace(store.filePath) == "" {
 			log.Print("Telegram Stars test mode requires a persistent state directory")
@@ -166,9 +171,55 @@ func StartSafeTelegramBotIfConfigured(store *Store) {
 		statePath = filepath.Join(filepath.Dir(store.filePath), "telegram_bot_state.json")
 	}
 	bot := newSafeTelegramBot(token, strings.TrimSpace(os.Getenv("TELEGRAM_ADMIN_CHAT_ID")), statePath)
-	bot.bp = globalBP
+	bot.paySvc = paySvc
+	if paySvc != nil {
+		paySvc.AdminChatID = func() int64 {
+			id, err := strconv.ParseInt(strings.TrimSpace(bot.adminChatID), 10, 64)
+			if err != nil || id <= 0 {
+				return 0
+			}
+			return id
+		}
+	}
+	if bot.bp != nil && bot.bp.Alert == nil {
+		bot.bp.Alert = func(kind, orderCode string) {
+			if orderCode != "" {
+				bot.notifyAdmin(fmt.Sprintf("PAYMENT ALERT [%s]: order %s\nUse /pending to review.", kind, orderCode))
+				return
+			}
+			bot.notifyAdmin(fmt.Sprintf("PAYMENT ALERT [%s]\nUse /pending to review.", kind))
+		}
+	}
 	safeBotStartOnce.Do(func() {
 		go bot.runLoop()
+		if stop != nil && paySvc != nil {
+			bot.StartNotificationWorker(stop, 15*time.Second)
+		}
+	})
+}
+
+// StartNotificationWorker runs a single managed outbox delivery loop tied to stop.
+// Repeated calls are safe no-ops via sync.Once.
+func (b *safeTelegramBot) StartNotificationWorker(stop <-chan struct{}, interval time.Duration) {
+	if b.paySvc == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	b.notifyOnce.Do(func() {
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-ticker.C:
+					b.paySvc.DispatchNotifications(b.sendTextErr)
+				}
+			}
+		}()
 	})
 }
 
@@ -179,6 +230,7 @@ func newSafeTelegramBot(token, adminChatID, statePath string) *safeTelegramBot {
 		apiBase:     "https://api.telegram.org/bot" + token,
 		client:      &http.Client{Timeout: 35 * time.Second},
 		statePath:   statePath,
+		bp:          globalBP,
 		paymentsOn:  botPaymentsEnabled(),
 		logf:        log.Printf,
 	}
@@ -374,19 +426,27 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 		if u.CallbackQuery.Message != nil && u.CallbackQuery.Message.Chat.ID != 0 {
 			chatID = u.CallbackQuery.Message.Chat.ID
 		}
-		if strings.HasPrefix(u.CallbackQuery.Data, "pay:") && b.bp != nil && b.bp.cfg.MasterEnabled {
-			acct, linked := b.bp.AccountForTelegram(u.CallbackQuery.From.ID)
-			if !linked {
+		if strings.HasPrefix(u.CallbackQuery.Data, "pay:") {
+			if b.paySvc != nil {
 				if chatID != 0 {
-					b.sendText(chatID, "Link your account first: open the NEVERDARK app, get a link code, and redeem it here.")
+					b.sendText(chatID, "To purchase or renew a plan, open the NEVERDARK app -> Settings -> Account -> Choose plan.")
 				}
-				return "pay_callback_unlinked"
+				return "pay_callback_retired"
 			}
-			reply := b.bp.BotCallback(context.Background(), acct, u.CallbackQuery.Data)
-			if chatID != 0 {
-				b.sendBotReply(chatID, reply)
+			if b.bp != nil && b.bp.cfg.MasterEnabled {
+				acct, linked := b.bp.AccountForTelegram(u.CallbackQuery.From.ID)
+				if !linked {
+					if chatID != 0 {
+						b.sendText(chatID, "Link your account first: open NEVERDARK app -> Settings -> Account -> Link Telegram, then send /link <code> here.")
+					}
+					return "pay_callback_unlinked"
+				}
+				reply := b.bp.BotCallback(context.Background(), acct, u.CallbackQuery.Data)
+				if chatID != 0 {
+					b.sendBotReply(chatID, reply)
+				}
+				return "pay_callback"
 			}
-			return "pay_callback"
 		}
 		if chatID != 0 {
 			b.sendText(chatID, safeBotHelpReply)
@@ -421,48 +481,24 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 	}
 
 	cmd, arg := parseBotCommand(rawText)
+	if cmd == "/link" && b.telegramLinkEnabled() {
+		return b.handleLinkCommand(chatID, userID, arg)
+	}
+	if b.paySvc != nil {
+		if kind := b.handlePayServiceCommand(chatID, userID, cmd, arg); kind != "" {
+			return kind
+		}
+	} else if b.bp != nil && b.bp.cfg.MasterEnabled {
+		if kind := b.handleBlueprintCommand(chatID, userID, cmd, arg); kind != "" {
+			return kind
+		}
+	}
 	switch cmd {
 	case "/start":
-		// `/start <orderId>` never sends an invoice; payment links come from /plans.
-		if b.bp != nil && b.bp.cfg.MasterEnabled {
-			b.sendText(chatID, safeBotPayWelcomePrompt)
-			return "cmd_start_pay"
-		}
+		// Even when `/start <orderId>` is sent, payments are OFF: never send an invoice.
 		b.sendText(chatID, safeBotWelcomePrompt)
 		return "cmd_start"
-	case "/link":
-		if b.bp == nil {
-			b.sendText(chatID, "Account linking is unavailable right now. Use the NEVERDARK app.")
-			return "cmd_link_unavailable"
-		}
-		if strings.TrimSpace(arg) == "" {
-			b.sendText(chatID, "Open the NEVERDARK app, choose Link Telegram, then send:\n/link CODE")
-			return "cmd_link_prompt"
-		}
-		acct, err := b.bp.LinkRedeem(arg, userID)
-		if err != nil {
-			b.sendText(chatID, "That link code is invalid or has expired. Create a new one in the NEVERDARK app.")
-			return "cmd_link_failed"
-		}
-		b.sendText(chatID, fmt.Sprintf("Account linked (...%s). Payment confirmations will arrive here.", last4(acct)))
-		return "cmd_link_ok"
-	case "/plans", "/pay", "/buy":
-		if b.bp == nil || !b.bp.cfg.MasterEnabled {
-			b.sendText(chatID, safeBotWelcomePrompt)
-			return "cmd_plans_disabled"
-		}
-		if _, linked := b.bp.AccountForTelegram(userID); !linked {
-			b.sendText(chatID, "Link your account first: open the NEVERDARK app, get a link code, then send /link CODE.")
-			return "cmd_plans_unlinked"
-		}
-		var buttons []string
-		for _, d := range bpDevices {
-			buttons = append(buttons, fmt.Sprintf("pay:plan:%d", d))
-		}
-		b.sendBotReply(chatID, bpBotReply{Text: "Choose your plan (30 days):", Buttons: buttons})
-		return "cmd_plans"
 	case "/bybitcheck":
-		// Reconcile-only: never grants, never invoices. Flag default off.
 		b.sendText(chatID, handleBybitCheckCommand(arg))
 		return "cmd_bybitcheck"
 	case "/id":
@@ -477,9 +513,12 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 			return "cmd_paysupport_prompt"
 		}
 		redacted := redactAccountKeys(arg)
-		b.forwardSupport(userID, redacted)
-		b.sendText(chatID, "Support request received. We will reply here.")
-		return "cmd_paysupport_sent"
+		if b.forwardSupport(userID, redacted) {
+			b.sendText(chatID, "Support request received. We will reply here.")
+			return "cmd_paysupport_sent"
+		}
+		b.sendText(chatID, "Support messaging is temporarily unavailable. Please try again later.")
+		return "cmd_paysupport_unavailable"
 	default:
 		if containsAccountKey(rawText) {
 			b.sendText(chatID, "For your security, do not send your Account Key in Telegram chat. Use /start or /paysupport if you need help.")
@@ -504,84 +543,437 @@ func parseBotCommand(text string) (string, string) {
 	return cmd, rest
 }
 
-func (b *safeTelegramBot) forwardSupport(userID int64, safeMessage string) {
-	if b.adminChatID == "" {
-		return
+func (b *safeTelegramBot) notifyAdmin(message string) bool {
+	if strings.TrimSpace(b.adminChatID) == "" {
+		return false
 	}
-	adminID, err := strconv.ParseInt(b.adminChatID, 10, 64)
-	if err != nil || adminID == 0 {
-		return
+	adminID, err := strconv.ParseInt(strings.TrimSpace(b.adminChatID), 10, 64)
+	if err != nil || adminID <= 0 {
+		return false
 	}
-	msg := fmt.Sprintf("SUPPORT from user %d:\n%s", userID, safeMessage)
-	b.sendText(adminID, msg)
+	return b.postJSON("sendMessage", map[string]any{
+		"chat_id": adminID,
+		"text":    sanitizeBotText(message, b.token),
+	}) == nil
 }
 
-// sendBotReply sends text plus inline buttons (callback_data values).
+func (b *safeTelegramBot) forwardSupport(userID int64, safeMessage string) bool {
+	msg := fmt.Sprintf("SUPPORT from user %d:\n%s\nReply with: /reply %d <message>", userID, safeMessage, userID)
+	return b.notifyAdmin(msg)
+}
+
+func (b *safeTelegramBot) sendText(chatID int64, text string) {
+	_ = b.sendTextErr(chatID, text)
+}
+
+func (b *safeTelegramBot) sendTextErr(chatID int64, text string) error {
+	return b.postJSON("sendMessage", map[string]any{
+		"chat_id": chatID,
+		"text":    sanitizeBotText(text, b.token),
+	})
+}
+
+func formatBotButtonLabel(data string) string {
+	parts := strings.Split(data, ":")
+	if len(parts) < 2 || parts[0] != "pay" {
+		return data
+	}
+	switch parts[1] {
+	case "plan":
+		if len(parts) >= 3 {
+			d, _ := strconv.Atoi(parts[2])
+			if p, ok := bpPriceMinor("RUB", d); ok {
+				return fmt.Sprintf("%s (%d dev) · %s RUB", bpPlanCodeForDevices(d), d, bpFormatMinor(p, 2))
+			}
+			return fmt.Sprintf("%s (%d dev)", bpPlanCodeForDevices(d), d)
+		}
+	case "cur":
+		if len(parts) >= 3 {
+			return parts[2]
+		}
+	case "method":
+		if len(parts) >= 3 {
+			switch parts[2] {
+			case "sbp":
+				return "SBP (Instant RUB)"
+			case "card":
+				return "Bank Card"
+			case "bybit_uid":
+				return "USDT (Bybit UID)"
+			case "cryptobot":
+				return "CryptoBot (USDT)"
+			case "ngn_transfer":
+				return "NGN Transfer"
+			case "ngn_card":
+				return "NGN Card"
+			default:
+				return parts[2]
+			}
+		}
+	case "check":
+		return "Check payment status"
+	case "cancel":
+		return "Cancel order"
+	case "status":
+		return "My subscription"
+	}
+	return data
+}
+
 func (b *safeTelegramBot) sendBotReply(chatID int64, reply bpBotReply) {
-	payload := map[string]any{"chat_id": chatID, "text": reply.Text}
+	payload := map[string]any{
+		"chat_id": chatID,
+		"text":    reply.Text,
+	}
 	if len(reply.Buttons) > 0 {
-		var rows []any
+		var rows [][]map[string]string
 		for _, data := range reply.Buttons {
-			rows = append(rows, []any{map[string]any{"text": botButtonLabel(data), "callback_data": data}})
+			rows = append(rows, []map[string]string{{
+				"text":          formatBotButtonLabel(data),
+				"callback_data": data,
+			}})
 		}
 		payload["reply_markup"] = map[string]any{"inline_keyboard": rows}
 	}
 	b.postJSON("sendMessage", payload)
 }
 
-// botButtonLabel turns a callback_data value into a caption a customer can read.
-func botButtonLabel(data string) string {
-	parts := strings.Split(data, ":")
-	if len(parts) >= 2 {
-		switch parts[1] {
-		case "plan":
-			if len(parts) == 3 {
-				return parts[2] + " device(s) — 30 days"
-			}
-		case "cur":
-			if len(parts) == 4 {
-				return parts[2]
-			}
-		case "method":
-			if len(parts) == 5 {
-				return bpMethodLabel(parts[2])
-			}
-		case "check":
-			return "I have paid"
-		case "cancel":
-			return "Cancel order"
+func (b *safeTelegramBot) isAdminUser(userID int64) bool {
+	if b.adminChatID == "" || userID == 0 {
+		return false
+	}
+	adminID, err := strconv.ParseInt(strings.TrimSpace(b.adminChatID), 10, 64)
+	return err == nil && adminID != 0 && adminID == userID
+}
+
+func (b *safeTelegramBot) telegramLinkEnabled() bool {
+	if envBool("TELEGRAM_LINK_ENABLED") {
+		return true
+	}
+	return b.bp != nil && b.bp.cfg.TelegramLinkEnabled
+}
+
+func (b *safeTelegramBot) handleLinkCommand(chatID, userID int64, arg string) string {
+	if arg == "" {
+		b.sendText(chatID, "Send /link <code> using the 8-character code from NEVERDARK Settings -> Account.")
+		return "bp_link_help"
+	}
+	var err error
+	if b.paySvc != nil {
+		_, err = b.paySvc.LinkRedeem(arg, userID)
+	} else if b.bp != nil {
+		_, err = b.bp.LinkRedeem(arg, userID)
+	} else {
+		b.sendText(chatID, "Account linking is currently unavailable.")
+		return "bp_link_unavailable"
+	}
+	if err != nil {
+		b.sendText(chatID, "Link code is invalid or expired. Generate a new one in the app.")
+		return "bp_link_invalid"
+	}
+	b.sendText(chatID, "Account linked! Return to the NEVERDARK app to confirm your linked status.")
+	return "bp_link_ok"
+}
+
+// handlePayServiceCommand routes all active Telegram payment and owner commands
+// through the single authoritative PayService engine.
+func (b *safeTelegramBot) handlePayServiceCommand(chatID, userID int64, cmd, arg string) string {
+	switch cmd {
+	case "/buy", "/plans":
+		b.sendText(chatID, "To purchase or renew a NEVERDARK plan, open the NEVERDARK app -> Settings -> Account -> Choose plan.")
+		return "pay_buy_app"
+	case "/orders":
+		acct, linked := b.paySvc.AccountForTelegram(userID)
+		if !linked {
+			b.sendText(chatID, "Link your account first: open NEVERDARK app -> Settings -> Account -> Link Telegram, then send /link <code> here.")
+			return "pay_orders_unlinked"
 		}
+		orders := b.paySvc.ListForAccount(acct)
+		if len(orders) == 0 {
+			b.sendText(chatID, "No payment orders found for your linked account.")
+			return "pay_orders_empty"
+		}
+		var lines []string
+		for _, o := range orders {
+			lines = append(lines, fmt.Sprintf("%s · %s · %s %s · %s",
+				o.Code, o.Plan, PayFormat(o.Way, o.TotalMinor), o.Currency, o.Status))
+		}
+		b.sendText(chatID, "Recent orders:\n"+strings.Join(lines, "\n"))
+		return "pay_orders"
+	case "/tx":
+		acct, linked := b.paySvc.AccountForTelegram(userID)
+		if !linked {
+			b.sendText(chatID, "Link your account first with /link <code>.")
+			return "pay_tx_unlinked"
+		}
+		target, ref, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		ref = strings.TrimSpace(ref)
+		if target == "" || ref == "" {
+			b.sendText(chatID, "Usage: /tx <order_id_or_code> <payment_reference>")
+			return "pay_tx_usage"
+		}
+		ord, err := b.paySvc.FindOrderForAccount(acct, target)
+		if err != nil {
+			b.sendText(chatID, "Order not found for your linked account.")
+			return "pay_tx_not_found"
+		}
+		updated, err := b.paySvc.Claim(ord.ID, acct, ref)
+		if err != nil {
+			b.sendText(chatID, "Could not record payment proof: "+err.Error())
+			return "pay_tx_err"
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s updated. Status: %s\nWaiting for owner verification.", updated.Code, updated.Status))
+		return "pay_tx_ok"
+	case "/pending":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "pay_admin_denied"
+		}
+		rows := b.paySvc.ListPendingClaims()
+		if len(rows) == 0 {
+			b.sendText(chatID, "No orders awaiting manual confirmation.")
+			return "pay_pending_empty"
+		}
+		var lines []string
+		for _, o := range rows {
+			note := ""
+			if o.ClaimNote != "" {
+				note = " ref=" + o.ClaimNote
+			}
+			lines = append(lines, fmt.Sprintf("%s (%s) · ...%s · %s · %s %s · %s%s",
+				o.Code, o.ID, payLast4(o.AccountKey), o.Plan, PayFormat(o.Way, o.TotalMinor), o.Currency, o.Status, note))
+		}
+		b.sendText(chatID, "Pending manual confirmation:\n"+strings.Join(lines, "\n"))
+		return "pay_pending"
+	case "/done":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "pay_admin_denied"
+		}
+		target := strings.TrimSpace(arg)
+		if target == "" {
+			b.sendText(chatID, "Usage: /done <order_id_or_code>")
+			return "pay_done_usage"
+		}
+		ord, err := b.paySvc.FindOrder(target)
+		if err != nil {
+			b.sendText(chatID, "Order not found: "+target)
+			return "pay_done_not_found"
+		}
+		res, err := b.paySvc.Confirm(ord.ID, "owner-tg", 0)
+		if err != nil {
+			b.sendText(chatID, "Cannot confirm "+ord.Code+": "+err.Error())
+			return "pay_done_err"
+		}
+		expLine := ""
+		if res.EndsAt != nil && !res.EndsAt.IsZero() {
+			expLine = "\nExpires: " + res.EndsAt.UTC().Format("2006-01-02 15:04 UTC")
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s confirmed (%s, %d days).%s", res.Code, res.Plan, res.CreditedDays, expLine))
+		return "pay_done_ok"
+	case "/refund":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "pay_admin_denied"
+		}
+		target, reason, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		reason = strings.TrimSpace(reason)
+		if target == "" || reason == "" {
+			b.sendText(chatID, "Usage: /refund <order_id_or_code> <reason>")
+			return "pay_refund_usage"
+		}
+		ord, err := b.paySvc.FindOrder(target)
+		if err != nil {
+			b.sendText(chatID, "Order not found: "+target)
+			return "pay_refund_not_found"
+		}
+		res, err := b.paySvc.Refund(ord.ID, "owner-tg", reason)
+		if err != nil {
+			if errors.Is(err, ErrRefundNeedsManual) {
+				b.sendText(chatID, fmt.Sprintf("Order %s requires owner review before refunding. Open Owner Console -> Orders -> Refund Review.", ord.Code))
+				return "pay_refund_review_required"
+			}
+			b.sendText(chatID, "Cannot refund "+ord.Code+": "+err.Error())
+			return "pay_refund_err"
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s marked REFUNDED.", res.Code))
+		return "pay_refund_ok"
+	case "/reply":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "pay_admin_denied"
+		}
+		target, msg, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		id, err := strconv.ParseInt(target, 10, 64)
+		if err != nil || id <= 0 || strings.TrimSpace(msg) == "" {
+			b.sendText(chatID, "Usage: /reply <telegram_user_id> <message>")
+			return "pay_reply_usage"
+		}
+		b.sendText(id, sanitizeBotText(msg, b.token))
+		b.sendText(chatID, "Reply sent.")
+		return "pay_reply_ok"
 	}
-	if len(parts) > 1 {
-		return strings.Join(parts[1:], " ")
-	}
-	return data
+	return ""
 }
 
-// bpMethodLabel is the customer-facing name of a blueprint payment method.
-func bpMethodLabel(method string) string {
-	switch method {
-	case "card":
-		return "Card"
-	case "sbp":
-		return "SBP transfer (RUB)"
-	case "bybit_uid":
-		return "USDT (Bybit UID)"
-	case "cryptobot":
-		return "USDT (CryptoBot)"
-	case "ngn_card":
-		return "Card (NGN)"
-	case "ngn_transfer":
-		return "Bank transfer (NGN)"
+func (b *safeTelegramBot) handleBlueprintCommand(chatID, userID int64, cmd, arg string) string {
+	switch cmd {
+	case "/link", "/pair":
+		return b.handleLinkCommand(chatID, userID, arg)
+	case "/buy", "/plans":
+		if _, linked := b.bp.AccountForTelegram(userID); !linked {
+			b.sendText(chatID, "Pair your account first: generate a Link Code in the NEVERDARK app and send /link <code>.")
+			return "bp_buy_unlinked"
+		}
+		ru := strings.EqualFold(strings.TrimSpace(arg), "ru")
+		text := "NEVERDARK 30-day plans:\n• Solo (1 device) — 149.99 RUB\n• Plus (3 devices) — 359.99 RUB\n• Family (5 devices) — 524.99 RUB\n• Max (10 devices) — 899.99 RUB"
+		if ru {
+			text = "Тарифы NEVERDARK на 30 дней:\n• Solo (1 устр.) — 149.99 RUB\n• Plus (3 устр.) — 359.99 RUB\n• Family (5 устр.) — 524.99 RUB\n• Max (10 устр.) — 899.99 RUB"
+		}
+		b.sendBotReply(chatID, bpBotReply{
+			Text:    text,
+			Buttons: []string{"pay:plan:1", "pay:plan:3", "pay:plan:5", "pay:plan:10"},
+		})
+		return "bp_buy"
+	case "/orders":
+		acct, linked := b.bp.AccountForTelegram(userID)
+		if !linked {
+			b.sendText(chatID, "Link your account first with /link <code>.")
+			return "bp_orders_unlinked"
+		}
+		orders := b.bp.OrdersForAccount(acct)
+		if len(orders) == 0 {
+			b.sendText(chatID, "No payment orders found for your linked account.")
+			return "bp_orders_empty"
+		}
+		var lines []string
+		for _, o := range orders {
+			lines = append(lines, fmt.Sprintf("%s · %s (%d dev) · %s %s · %s",
+				o.Code, bpPlanCodeForDevices(o.Devices), o.Devices,
+				bpFormatMinor(o.AmountMinor, bpScale(o.Currency)), o.Currency, o.State))
+		}
+		b.sendText(chatID, "Recent orders:\n"+strings.Join(lines, "\n"))
+		return "bp_orders"
+	case "/tx":
+		acct, linked := b.bp.AccountForTelegram(userID)
+		if !linked {
+			b.sendText(chatID, "Link your account first with /link <code>.")
+			return "bp_tx_unlinked"
+		}
+		fields := strings.Fields(arg)
+		if len(fields) < 2 {
+			b.sendText(chatID, "Usage: /tx <order-code> <txid> [sender_uid]")
+			return "bp_tx_usage"
+		}
+		senderUID := ""
+		if len(fields) >= 3 {
+			senderUID = fields[2]
+		}
+		ord, err := b.bp.ClaimCryptoByCode(acct, fields[0], senderUID, fields[1])
+		if err != nil {
+			b.sendText(chatID, "Could not record transaction: "+err.Error())
+			return "bp_tx_err"
+		}
+		if globalBybit != nil && globalBybit.enabled && globalBybit.lister != nil && ord.TxID != "" {
+			st := b.bp.ReconcileCryptoTx(context.Background(), ord.ID, globalBybit.lister)
+			if st != "" {
+				ord.State = st
+			}
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s updated (%s). Status: %s\nWaiting for owner verification.", ord.Code, ord.TxID, ord.State))
+		b.notifyAdmin(fmt.Sprintf("PAYMENT PROOF SUBMITTED\nOrder: %s (%s)\nAccount: ...%s\nPlan: %s (%d dev) · %s %s\nTX: %s\nStatus: %s\nApprove with: /done %s",
+			ord.Code, ord.ID, payLast4(ord.AccountRef), bpPlanCodeForDevices(ord.Devices), ord.Devices,
+			bpFormatMinor(ord.AmountMinor, bpScale(ord.Currency)), ord.Currency, ord.TxID, ord.State, ord.Code))
+		return "bp_tx_ok"
+	case "/pending":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "bp_admin_denied"
+		}
+		rows := b.bp.PendingOrders()
+		if len(rows) == 0 {
+			b.sendText(chatID, "No orders awaiting manual confirmation.")
+			return "bp_pending_empty"
+		}
+		var lines []string
+		for _, o := range rows {
+			txNote := ""
+			if o.TxID != "" {
+				txNote = " tx=" + o.TxID
+			}
+			lines = append(lines, fmt.Sprintf("%s (%s) · ...%s · %s (%d dev) · %s %s · %s%s",
+				o.Code, o.ID, payLast4(o.AccountRef), bpPlanCodeForDevices(o.Devices), o.Devices,
+				bpFormatMinor(o.AmountMinor, bpScale(o.Currency)), o.Currency, o.State, txNote))
+		}
+		b.sendText(chatID, "Pending manual activation:\n"+strings.Join(lines, "\n"))
+		return "bp_pending"
+	case "/done":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "bp_admin_denied"
+		}
+		target, reason, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		if target == "" {
+			b.sendText(chatID, "Usage: /done <orderId_or_code> [reason]")
+			return "bp_done_usage"
+		}
+		if reason == "" {
+			reason = "owner telegram /done"
+		}
+		ord, err := b.bp.AdminAccept(target, "owner-tg", reason)
+		if err != nil {
+			b.sendText(chatID, "Cannot activate "+target+": "+err.Error())
+			return "bp_done_err"
+		}
+		planName := bpPlanCodeForDevices(ord.Devices)
+		expiryLine := ""
+		if ord.Grant != nil && !ord.Grant.ExpiresAt.IsZero() {
+			expiryLine = "\nExpires: " + ord.Grant.ExpiresAt.UTC().Format("2006-01-02 15:04 UTC")
+			if ord.Grant.GrandfatherUntil != nil && !ord.Grant.GrandfatherUntil.IsZero() {
+				expiryLine += "\nExisting devices keep working until: " + ord.Grant.GrandfatherUntil.UTC().Format("2006-01-02 15:04 UTC")
+			}
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s activated (%s, %d devices).%s", ord.Code, planName, ord.Devices, expiryLine))
+		if tgID, ok := b.bp.TelegramForAccount(ord.AccountRef); ok {
+			b.sendText(tgID, fmt.Sprintf("Your NEVERDARK %s plan (%d devices, order %s) is now active!%s", planName, ord.Devices, ord.Code, expiryLine))
+		}
+		return "bp_done_ok"
+	case "/refund":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "bp_admin_denied"
+		}
+		target, reason, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		if target == "" || strings.TrimSpace(reason) == "" {
+			b.sendText(chatID, "Usage: /refund <orderId_or_code> <reason>")
+			return "bp_refund_usage"
+		}
+		ord, err := b.bp.AdminRefundMark(target, "owner-tg", reason)
+		if err != nil {
+			b.sendText(chatID, "Cannot refund "+target+": "+err.Error())
+			return "bp_refund_err"
+		}
+		b.sendText(chatID, fmt.Sprintf("Order %s marked REFUNDED.", ord.Code))
+		if tgID, ok := b.bp.TelegramForAccount(ord.AccountRef); ok {
+			b.sendText(tgID, fmt.Sprintf("Order %s has been marked refunded.", ord.Code))
+		}
+		return "bp_refund_ok"
+	case "/reply":
+		if !b.isAdminUser(userID) {
+			b.sendText(chatID, "Owner command.")
+			return "bp_admin_denied"
+		}
+		target, msg, _ := strings.Cut(strings.TrimSpace(arg), " ")
+		id, err := strconv.ParseInt(target, 10, 64)
+		if err != nil || id <= 0 || strings.TrimSpace(msg) == "" {
+			b.sendText(chatID, "Usage: /reply <telegram_user_id> <message>")
+			return "bp_reply_usage"
+		}
+		b.sendText(id, sanitizeBotText(msg, b.token))
+		b.sendText(chatID, "Reply sent.")
+		return "bp_reply_ok"
 	}
-	return method
-}
-
-func (b *safeTelegramBot) sendText(chatID int64, text string) {
-	b.postJSON("sendMessage", map[string]any{
-		"chat_id": chatID,
-		"text":    text,
-	})
+	return ""
 }
 
 func (b *safeTelegramBot) postJSON(method string, payload map[string]any) error {

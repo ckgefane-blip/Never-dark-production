@@ -21,3 +21,6 @@ build/
 *.apk
 *.aab
 /backend/neverdark-backend-linux*
+/backend/backend
+/backend/backend.exe
+*.exe

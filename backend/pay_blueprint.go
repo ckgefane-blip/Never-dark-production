@@ -96,31 +96,29 @@ func bpFormatMinor(minor int64, scale int) string {
 	return fmt.Sprintf("%d.%0*d", minor/p, scale, minor%p)
 }
 
-// bpTrimAmount drops trailing zeros so a customer reads "3 USDT", not
-// "3.000000 USDT", in bot instructions.
-func bpTrimAmount(s string) string {
-	s = strings.TrimRight(s, "0")
-	return strings.TrimSuffix(s, ".")
-}
-
 // bpPlanChangeDays implements blueprint 4.3 plan-change maths using the RUB
 // column. Returns total days from now on the new plan (remaining converted
 // plus the new 30-day period), rounded to the nearest minute.
 func bpPlanChangeDays(oldDevices, newDevices int, remainingDays float64) (float64, error) {
+	return bpPlanChangeDaysWithDuration(oldDevices, newDevices, remainingDays, 30)
+}
+
+func bpPlanChangeDaysWithDuration(oldDevices, newDevices int, remainingDays float64, durationDays int) (float64, error) {
 	oldP, ok1 := bpRUBMinor[oldDevices]
 	newP, ok2 := bpRUBMinor[newDevices]
-	if !ok1 || !ok2 || remainingDays < 0 {
+	if !ok1 || !ok2 || remainingDays < 0 || durationDays <= 0 {
 		return 0, errors.New("unknown plan")
 	}
-	total := remainingDays*float64(oldP)/float64(newP) + 30
+	total := remainingDays*float64(oldP)/float64(newP) + float64(durationDays)
 	return math.Round(total*24*60) / (24 * 60), nil
 }
 
 // ---- switches (blueprint 14.3) ----
 
 type bpConfig struct {
-	MasterEnabled bool
-	OrderTTL      time.Duration
+	MasterEnabled       bool
+	TelegramLinkEnabled bool
+	OrderTTL            time.Duration
 }
 
 func bpLoadConfig() bpConfig {
@@ -128,7 +126,11 @@ func bpLoadConfig() bpConfig {
 	if v, err := strconv.Atoi(os.Getenv("PAY_ORDER_TTL_MINUTES")); err == nil && v > 0 {
 		ttl = v
 	}
-	return bpConfig{MasterEnabled: envBool("PAYMENTS_V2_ENABLED"), OrderTTL: time.Duration(ttl) * time.Minute}
+	return bpConfig{
+		MasterEnabled:       envBool("PAYMENTS_V2_ENABLED"),
+		TelegramLinkEnabled: envBool("TELEGRAM_LINK_ENABLED"),
+		OrderTTL:            time.Duration(ttl) * time.Minute,
+	}
 }
 
 // bpMethodEnabled: every provider flag defaults OFF.
@@ -377,29 +379,53 @@ const (
 	bpRefunded    = "REFUNDED"
 )
 
+type bpGrantResult struct {
+	OrderID          string     `json:"order_id"`
+	PlanCode         string     `json:"plan_code"`
+	DeviceLimit      int        `json:"device_limit"`
+	PreviousExpiry   time.Time  `json:"previous_expiry"`
+	ExpiresAt        time.Time  `json:"expires_at"`
+	GrandfatherUntil *time.Time `json:"grandfather_until,omitempty"`
+	GrantedAt        time.Time  `json:"granted_at"`
+}
+
+func bpPlanCodeForDevices(devices int) string {
+	switch {
+	case devices <= 1:
+		return "SOLO"
+	case devices <= 3:
+		return "PLUS"
+	case devices <= 5:
+		return "FAMILY"
+	default:
+		return "MAX"
+	}
+}
+
 type bpOrder struct {
-	ID             string     `json:"id"`
-	Code           string     `json:"code"`
-	AccountRef     string     `json:"account_ref"`
-	Devices        int        `json:"devices"`
-	PeriodDays     int        `json:"period_days"`
-	Currency       string     `json:"currency"`
-	AmountMinor    int64      `json:"amount_minor"`
-	Method         string     `json:"method"`
-	Provider       string     `json:"provider"`
-	ProviderRef    string     `json:"provider_ref,omitempty"`
-	Client         string     `json:"client"`
-	State          string     `json:"state"`
-	SenderUID      string     `json:"sender_uid,omitempty"`
-	TxID           string     `json:"tx_id,omitempty"`
-	Note           string     `json:"note,omitempty"`
-	IdempotencyKey string     `json:"idempotency_key"`
-	ReturnURL      string     `json:"return_url,omitempty"`
-	Checkout       bpCheckout `json:"checkout"`
-	CreatedAt      time.Time  `json:"created_at"`
-	ExpiresAt      time.Time  `json:"expires_at"`
-	PaidAt         *time.Time `json:"paid_at,omitempty"`
-	FulfilledAt    *time.Time `json:"fulfilled_at,omitempty"`
+	ID             string         `json:"id"`
+	Code           string         `json:"code"`
+	AccountRef     string         `json:"account_ref"`
+	Devices        int            `json:"devices"`
+	PeriodDays     int            `json:"period_days"`
+	Currency       string         `json:"currency"`
+	AmountMinor    int64          `json:"amount_minor"`
+	Method         string         `json:"method"`
+	Provider       string         `json:"provider"`
+	ProviderRef    string         `json:"provider_ref,omitempty"`
+	Client         string         `json:"client"`
+	State          string         `json:"state"`
+	SenderUID      string         `json:"sender_uid,omitempty"`
+	TxID           string         `json:"tx_id,omitempty"`
+	Note           string         `json:"note,omitempty"`
+	IdempotencyKey string         `json:"idempotency_key"`
+	ReturnURL      string         `json:"return_url,omitempty"`
+	Checkout       bpCheckout     `json:"checkout"`
+	Grant          *bpGrantResult `json:"grant,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	ExpiresAt      time.Time      `json:"expires_at"`
+	PaidAt         *time.Time     `json:"paid_at,omitempty"`
+	FulfilledAt    *time.Time     `json:"fulfilled_at,omitempty"`
 }
 
 type bpAudit struct {
@@ -429,30 +455,60 @@ type bpState struct {
 	Invalid int                 `json:"invalid_signatures"`
 }
 
+type bpOrderLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// ErrBPApprovalInProgress is retained for compatibility with concurrent
+// approval callers; AdminAccept serializes per order via lockOrder.
+var ErrBPApprovalInProgress = errors.New("APPROVAL_IN_PROGRESS")
+
 type bpService struct {
-	mu        sync.Mutex
-	path      string
-	cfg       bpConfig
-	providers map[string]bpProvider
-	state     *bpState
-	now       func() time.Time
+	mu         sync.Mutex
+	orderLocks map[string]*bpOrderLock
+	path       string
+	cfg        bpConfig
+	providers  map[string]bpProvider
+	state      *bpState
+	now        func() time.Time
 	// ManualActivator is the existing manual activation workflow hook,
-	// wired in Server.bp() to PayService.Confirm (same order ID).
+	// wired in Server.bp() to Server.bpManualActivate (same order ID).
 	// Nil only if PayService unavailable: accept then fails closed.
 	ManualActivator func(o *bpOrder, actor string) error
 	Alert           func(kind, orderCode string)
-	// NotifyCustomer sends an order update to a linked Telegram user.
-	// Nil (or no linked user) means no message is sent.
-	NotifyCustomer func(telegramID int64, text string)
-	rates          map[string][]time.Time
-	// fulfilling holds order IDs whose activation is running right now, so a
-	// second concurrent approval cannot grant days again or notify twice.
-	fulfilling map[string]bool
+	NotifyCustomer  func(telegramID int64, text string)
+	rates           map[string][]time.Time
+}
+
+func (s *bpService) lockOrder(orderID string) func() {
+	s.mu.Lock()
+	if s.orderLocks == nil {
+		s.orderLocks = make(map[string]*bpOrderLock)
+	}
+	entry, ok := s.orderLocks[orderID]
+	if !ok {
+		entry = &bpOrderLock{}
+		s.orderLocks[orderID] = entry
+	}
+	entry.refs++
+	s.mu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		s.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(s.orderLocks, orderID)
+		}
+		s.mu.Unlock()
+	}
 }
 
 func newBPService(path string) (*bpService, error) {
 	s := &bpService{path: path, cfg: bpLoadConfig(), providers: bpProvidersFromEnv(),
-		now: time.Now, rates: map[string][]time.Time{}, fulfilling: map[string]bool{},
+		now: time.Now, rates: map[string][]time.Time{},
 		state: &bpState{Orders: map[string]*bpOrder{}, Events: map[string]string{}, Links: map[string]*bpLink{}, TxOwner: map[string]string{}}}
 	if path != "" {
 		if b, err := os.ReadFile(path); err == nil {
@@ -482,19 +538,7 @@ func (s *bpService) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".bp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), s.path)
+	return writeFileAtomicWithBackup(s.path, b)
 }
 
 func (s *bpService) auditLocked(actor string, o *bpOrder, action, from, to, reason string) {
@@ -716,6 +760,8 @@ func (s *bpService) ExpireSweep() int {
 }
 
 // AdminAccept: manual activation only. Fails closed without activator.
+// Serialized per canonical order ID so concurrent HTTP/Telegram approvals
+// execute the fulfilment path strictly once and never ignore persist errors.
 func (s *bpService) AdminAccept(orderID, actor, reason string) (*bpOrder, error) {
 	s.mu.Lock()
 	o := s.state.Orders[orderID]
@@ -732,17 +778,24 @@ func (s *bpService) AdminAccept(orderID, actor, reason string) (*bpOrder, error)
 		s.mu.Unlock()
 		return nil, errors.New("ORDER_NOT_FOUND")
 	}
+	canonID := o.ID
+	s.mu.Unlock()
+
+	unlockOrder := s.lockOrder(canonID)
+	defer unlockOrder()
+
+	s.mu.Lock()
+	o = s.state.Orders[canonID]
+	if o == nil {
+		s.mu.Unlock()
+		return nil, errors.New("ORDER_NOT_FOUND")
+	}
 	if o.State == bpFulfilled {
 		cp := *o // idempotent retry: already granted exactly once
 		s.mu.Unlock()
 		return &cp, nil
 	}
-	// Manual workflow: an order the customer has claimed (transaction ID or
-	// sender UID on file) is payable, because the owner checks the transfer in
-	// the receiving account before approving. An unclaimed order has nothing to
-	// verify and stays refused, and provider-verified orders keep their gate.
-	claimed := o.State == bpAwaiting && (o.TxID != "" || o.SenderUID != "")
-	if o.State != bpPaidElig && o.State != bpNeedsReview && !claimed {
+	if o.State != bpPaidElig && o.State != bpNeedsReview {
 		s.mu.Unlock()
 		return nil, errors.New("ORDER_NOT_PAYABLE")
 	}
@@ -750,50 +803,59 @@ func (s *bpService) AdminAccept(orderID, actor, reason string) (*bpOrder, error)
 		s.mu.Unlock()
 		return nil, errors.New("manual activation not wired; use existing manual workflow")
 	}
-	// Exactly-once: claim the order before releasing the lock. A second
-	// approval that arrives while activation runs is refused instead of
-	// granting the days a second time or sending a duplicate confirmation.
-	if s.fulfilling[o.ID] {
-		cp := *o
-		s.mu.Unlock()
-		return &cp, ErrBPApprovalInProgress
-	}
-	s.fulfilling[o.ID] = true
 	cp := *o
 	s.mu.Unlock()
-	err := s.ManualActivator(&cp, actor)
-	s.mu.Lock()
-	delete(s.fulfilling, o.ID)
-	if err != nil {
-		s.mu.Unlock()
+
+	if err := s.ManualActivator(&cp, actor); err != nil {
 		return nil, err
 	}
-	from := o.State
+
+	s.mu.Lock()
+	o = s.state.Orders[canonID]
+	if o == nil {
+		s.mu.Unlock()
+		return nil, errors.New("ORDER_NOT_FOUND")
+	}
+	if o.State == bpFulfilled {
+		out := *o
+		s.mu.Unlock()
+		return &out, nil
+	}
+	prevState := o.State
+	prevFulfilledAt := o.FulfilledAt
+	prevGrant := o.Grant
+	prevAuditLen := len(s.state.Audit)
+
 	now := s.now().UTC()
 	o.State = bpFulfilled
 	o.FulfilledAt = &now
-	s.auditLocked(actor, o, "admin_accept", from, bpFulfilled, reason)
-	_ = s.saveLocked()
+	if cp.Grant != nil {
+		g := *cp.Grant
+		o.Grant = &g
+	}
+	s.auditLocked(actor, o, "admin_accept", prevState, bpFulfilled, reason)
+	if err := s.saveLocked(); err != nil {
+		o.State = prevState
+		o.FulfilledAt = prevFulfilledAt
+		o.Grant = prevGrant
+		s.state.Audit = s.state.Audit[:prevAuditLen]
+		s.mu.Unlock()
+		return nil, err
+	}
 	out := *o
+	notify := s.NotifyCustomer
+	var tgID int64
+	for _, link := range s.state.Links {
+		if link != nil && link.Used && link.AccountRef == o.AccountRef && link.TelegramID != 0 {
+			tgID = link.TelegramID
+			break
+		}
+	}
 	s.mu.Unlock()
-	// Confirmation goes out after the unlock: notification never delays a grant.
-	s.notifyFulfilled(&out)
+	if notify != nil && tgID != 0 {
+		notify(tgID, fmt.Sprintf("Payment confirmed for order %s. Your subscription is now active.", out.Code))
+	}
 	return &out, nil
-}
-
-// notifyFulfilled tells the linked customer their order was activated.
-// Called without the service lock held.
-func (s *bpService) notifyFulfilled(o *bpOrder) {
-	if s.NotifyCustomer == nil || o == nil {
-		return
-	}
-	telegramID, ok := s.TelegramForAccount(o.AccountRef)
-	if !ok {
-		return
-	}
-	s.NotifyCustomer(telegramID, fmt.Sprintf(
-		"Payment confirmed — order %s\nAccess activated: %d days added to your NEVERDARK subscription.",
-		o.Code, o.PeriodDays))
 }
 
 func (s *bpService) AdminRefundMark(orderID, actor, reason string) (*bpOrder, error) {
@@ -803,6 +865,14 @@ func (s *bpService) AdminRefundMark(orderID, actor, reason string) (*bpOrder, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o := s.state.Orders[orderID]
+	if o == nil {
+		for _, c := range s.state.Orders {
+			if strings.EqualFold(c.Code, strings.TrimSpace(orderID)) {
+				o = c
+				break
+			}
+		}
+	}
 	if o == nil {
 		return nil, errors.New("ORDER_NOT_FOUND")
 	}
@@ -814,26 +884,166 @@ func (s *bpService) AdminRefundMark(orderID, actor, reason string) (*bpOrder, er
 	return &cp, nil
 }
 
-// Link codes (blueprint 9.7): 8 chars, 10 minutes, single use.
-func (s *bpService) LinkCode(accountRef string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	code := strings.ToUpper(bpRandomHex(4))
-	s.state.Links[code] = &bpLink{Code: code, AccountRef: accountRef, ExpiresAt: s.now().UTC().Add(10 * time.Minute)}
-	return code, s.saveLocked()
+var (
+	ErrLinkAlreadyLinked = errors.New("account already linked to telegram")
+	ErrLinkTelegramTaken = errors.New("telegram account already linked elsewhere")
+	ErrLinkCodeInvalid   = errors.New("invalid link code")
+	ErrLinkCodeExpired   = errors.New("expired link code")
+	ErrLinkCodeUsed      = errors.New("link code already used")
+)
+
+func bpBotUsername() string {
+	u := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TELEGRAM_BOT_USERNAME")), "@")
+	if u == "" {
+		return "neverdark_vpn_bot"
+	}
+	return u
 }
 
-func (s *bpService) LinkRedeem(code string, telegramID int64) (string, error) {
+// LinkCode creates a single-use, cryptographically random 8-character hex code
+// (10-minute TTL) bound to accountRef. Any prior unused codes for accountRef are
+// removed so at most one active code exists per account.
+func (s *bpService) LinkCode(accountRef string) (string, error) {
+	accountRef = strings.TrimSpace(accountRef)
+	if accountRef == "" {
+		return "", errors.New("account required")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	l := s.state.Links[strings.ToUpper(strings.TrimSpace(code))]
-	if l == nil || l.Used || s.now().UTC().After(l.ExpiresAt) {
-		return "", errors.New("invalid or expired link code")
+	if s.state.Links == nil {
+		s.state.Links = make(map[string]*bpLink)
 	}
+	now := s.now().UTC()
+	for _, l := range s.state.Links {
+		if l != nil && l.Used && l.TelegramID != 0 && l.AccountRef == accountRef {
+			return "", ErrLinkAlreadyLinked
+		}
+	}
+
+	// Snapshot removed unused codes so we can roll back if saveLocked fails.
+	removed := make(map[string]*bpLink)
+	for k, l := range s.state.Links {
+		if l != nil && !l.Used && l.AccountRef == accountRef {
+			removed[k] = l
+			delete(s.state.Links, k)
+		}
+	}
+
+	code := ""
+	for i := 0; i < 8; i++ {
+		cand := strings.ToUpper(bpRandomHex(4))
+		if _, exists := s.state.Links[cand]; !exists {
+			code = cand
+			break
+		}
+	}
+	if code == "" {
+		for k, l := range removed {
+			s.state.Links[k] = l
+		}
+		return "", errors.New("could not generate unique link code")
+	}
+	s.state.Links[code] = &bpLink{
+		Code:       code,
+		AccountRef: accountRef,
+		ExpiresAt:  now.Add(10 * time.Minute),
+	}
+	if err := s.saveLocked(); err != nil {
+		delete(s.state.Links, code)
+		for k, l := range removed {
+			s.state.Links[k] = l
+		}
+		return "", err
+	}
+	return code, nil
+}
+
+// LinkRedeem atomically consumes a single-use code and binds telegramID to its
+// account. Rejects invalid/expired/used codes and prevents silently reassigning
+// a Telegram ID or account that is already linked.
+func (s *bpService) LinkRedeem(code string, telegramID int64) (string, error) {
+	if telegramID <= 0 {
+		return "", ErrLinkCodeInvalid
+	}
+	norm := strings.ToUpper(strings.TrimSpace(code))
+	if norm == "" {
+		return "", ErrLinkCodeInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.Links == nil {
+		return "", ErrLinkCodeInvalid
+	}
+	l := s.state.Links[norm]
+	if l == nil {
+		return "", ErrLinkCodeInvalid
+	}
+	if l.Used {
+		return "", ErrLinkCodeUsed
+	}
+	if s.now().UTC().After(l.ExpiresAt) {
+		return "", ErrLinkCodeExpired
+	}
+	for _, other := range s.state.Links {
+		if other == nil || !other.Used || other.TelegramID == 0 {
+			continue
+		}
+		if other.TelegramID == telegramID && other.AccountRef != l.AccountRef {
+			return "", ErrLinkTelegramTaken
+		}
+		if other.AccountRef == l.AccountRef && other.TelegramID != telegramID {
+			return "", ErrLinkAlreadyLinked
+		}
+	}
+
+	prevUsed := l.Used
+	prevTG := l.TelegramID
+	prevAudit := len(s.state.Audit)
+
 	l.Used = true
 	l.TelegramID = telegramID
 	s.auditLocked("bot", nil, "link_redeem", "", "", "")
-	return l.AccountRef, s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		l.Used = prevUsed
+		l.TelegramID = prevTG
+		s.state.Audit = s.state.Audit[:prevAudit]
+		return "", err
+	}
+	return l.AccountRef, nil
+}
+
+// LinkStatus returns the current Telegram link state for accountRef.
+func (s *bpService) LinkStatus(accountRef string) (linked bool, telegramID int64, pendingExpiresIn int) {
+	accountRef = strings.TrimSpace(accountRef)
+	if accountRef == "" {
+		return false, 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now().UTC()
+	var bestExp time.Time
+	var pendingExp time.Time
+	for _, l := range s.state.Links {
+		if l == nil || l.AccountRef != accountRef {
+			continue
+		}
+		if l.Used && l.TelegramID != 0 && l.ExpiresAt.After(bestExp) {
+			telegramID = l.TelegramID
+			bestExp = l.ExpiresAt
+		} else if !l.Used && l.ExpiresAt.After(now) && l.ExpiresAt.After(pendingExp) {
+			pendingExp = l.ExpiresAt
+		}
+	}
+	if telegramID != 0 {
+		return true, telegramID, 0
+	}
+	if !pendingExp.IsZero() {
+		sec := int(pendingExp.Sub(now).Seconds())
+		if sec > 0 {
+			pendingExpiresIn = sec
+		}
+	}
+	return false, 0, pendingExpiresIn
 }
 
 // RemindersDue: blueprint 9.6 (3d, 1d, expiry day), pure calculation.
@@ -864,43 +1074,107 @@ func bpWayForCurrency(currency string) string {
 	}
 }
 
-// bpManualActivate is the production ManualActivator: it mirrors the
-// blueprint order into PayService under the SAME order ID (claimed state,
-// no grant yet) and then runs the existing owner-confirmed activation
-// (PayService.Confirm), which is idempotent on an already-active order.
+// bpManualActivate is the production ManualActivator: when triggered by an
+// explicit owner confirmation (/admin/orders/{id}/accept or /done), it applies
+// §4.3 plan conversion + device cap + downgrade grandfathering atomically in Store
+// with a durable GrantReceipt keyed by o.ID, and then mirrors the single sale
+// row in PayService under the same order ID.
+// Idempotent across retries, concurrent callers, and restarts: returns the
+// original GrantReceipt and recovers a missing PayService sale without
+// re-extending the account.
 func (s *Server) bpManualActivate(o *bpOrder, actor string) error {
-	if s.paySvc == nil {
+	if s.store == nil || s.paySvc == nil {
 		return errors.New("manual activation unavailable")
 	}
 	now := time.Now().UTC()
-	s.paySvc.mu.Lock()
-	if existing, ok := s.paySvc.st.Orders[o.ID]; ok && existing.Status == PayActive {
-		s.paySvc.mu.Unlock()
-		return nil // retry: granted exactly once already
-	}
-	if o.TxID != "" {
-		if owner, taken := s.paySvc.st.HashOwner[o.TxID]; taken && owner != o.ID {
-			s.paySvc.mu.Unlock()
-			return ErrPayHashUsed
-		}
-		s.paySvc.st.HashOwner[o.TxID] = o.ID
-	}
-	s.paySvc.st.Orders[o.ID] = &PayOrder{
-		ID: o.ID, Code: o.Code, AccountKey: o.AccountRef, Plan: "1m",
-		Days: o.PeriodDays, Way: bpWayForCurrency(o.Currency),
-		Network: o.Method, Currency: o.Currency,
-		BaseMinor: o.AmountMinor, TotalMinor: o.AmountMinor,
-		Status: PayClaimed, CreatedAt: o.CreatedAt,
-		ExpiresAt: now.Add(72 * time.Hour), TxHash: o.TxID,
-		ClaimNote: "blueprint order " + o.Code,
-	}
-	err := s.paySvc.save()
-	s.paySvc.mu.Unlock()
+	planCode := bpPlanCodeForDevices(o.Devices)
+	receipt, _, err := s.store.ApplyPlanGrantForOrder(o.ID, o.AccountRef, o.Devices, planCode, now)
 	if err != nil {
 		return err
 	}
-	_, err = s.paySvc.Confirm(o.ID, actor, o.AmountMinor)
-	return err
+	if err := s.paySvc.RecordBlueprintSale(o, receipt, actor); err != nil {
+		return err
+	}
+	res := &bpGrantResult{
+		OrderID:        receipt.OrderID,
+		PlanCode:       receipt.PlanCode,
+		DeviceLimit:    receipt.DeviceLimit,
+		PreviousExpiry: receipt.PreviousExpiry,
+		ExpiresAt:      receipt.ExpiresAt,
+		GrantedAt:      receipt.GrantedAt,
+	}
+	if !receipt.GrandfatherUntil.IsZero() {
+		t := receipt.GrandfatherUntil
+		res.GrandfatherUntil = &t
+	}
+	o.Grant = res
+	return nil
+}
+
+// PendingOrders returns orders waiting in PAID_ELIGIBLE or NEEDS_REVIEW.
+func (s *bpService) PendingOrders() []*bpOrder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*bpOrder
+	for _, o := range s.state.Orders {
+		if o.State == bpPaidElig || o.State == bpNeedsReview {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// OrdersForAccount returns up to 10 most recent orders for an account.
+func (s *bpService) OrdersForAccount(accountRef string) []*bpOrder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*bpOrder
+	for _, o := range s.state.Orders {
+		if o.AccountRef == accountRef {
+			cp := *o
+			out = append(out, &cp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	if len(out) > 10 {
+		out = out[:10]
+	}
+	return out
+}
+
+// ClaimCryptoByCode finds a customer's order by ID or support Code and records TxID/SenderUID.
+func (s *bpService) ClaimCryptoByCode(accountRef, orderIDOrCode, senderUID, txID string) (*bpOrder, error) {
+	id := ""
+	target := strings.TrimSpace(orderIDOrCode)
+	s.mu.Lock()
+	for _, o := range s.state.Orders {
+		if o.AccountRef == accountRef && (o.ID == target || strings.EqualFold(o.Code, target)) {
+			id = o.ID
+			break
+		}
+	}
+	s.mu.Unlock()
+	if id == "" {
+		return nil, errors.New("ORDER_NOT_FOUND")
+	}
+	return s.ClaimCrypto(id, senderUID, txID)
+}
+
+// TelegramForAccount returns the most recently linked Telegram user ID for accountRef.
+func (s *bpService) TelegramForAccount(accountRef string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var bestID int64
+	var bestExp time.Time
+	for _, l := range s.state.Links {
+		if l.Used && l.TelegramID != 0 && l.AccountRef == accountRef && l.ExpiresAt.After(bestExp) {
+			bestID = l.TelegramID
+			bestExp = l.ExpiresAt
+		}
+	}
+	return bestID, bestID != 0
 }
 
 // globalBP is wired once from main for bot pay: callbacks.
@@ -908,37 +1182,24 @@ var globalBP *bpService
 
 var ErrBPTxUsed = errors.New("TX_ALREADY_USED")
 
-// ErrBPApprovalInProgress: another approval for the same order is activating
-// right now. Nothing was granted by this call; retry once it settles.
-var ErrBPApprovalInProgress = errors.New("APPROVAL_IN_PROGRESS")
-
 // ClaimCrypto persists the supplied tx ID on the order and deduplicates it:
 // same ID + same order is an idempotent retry; same ID on a different
 // order is rejected. Returns the order copy.
-//
-// A successful claim also alerts the owner, so payment proof submitted from
-// the app or the bot reaches the person who approves it.
 func (s *bpService) ClaimCrypto(orderID, senderUID, txID string) (*bpOrder, error) {
-	o, err := s.claimCrypto(orderID, senderUID, txID)
-	if err == nil && o != nil && s.Alert != nil {
-		s.Alert("crypto_claim", o.Code)
-	}
-	return o, err
-}
-
-func (s *bpService) claimCrypto(orderID, senderUID, txID string) (*bpOrder, error) {
 	txID = strings.TrimSpace(txID)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	o := s.state.Orders[orderID]
 	if o == nil {
+		s.mu.Unlock()
 		return nil, errors.New("ORDER_NOT_FOUND")
 	}
 	if txID != "" {
 		if owner, taken := s.state.TxOwner[txID]; taken && owner != orderID {
+			s.mu.Unlock()
 			return nil, ErrBPTxUsed
 		}
 		if o.TxID != "" && o.TxID != txID {
+			s.mu.Unlock()
 			return nil, ErrBPTxUsed
 		}
 		s.state.TxOwner[txID] = orderID
@@ -949,9 +1210,15 @@ func (s *bpService) claimCrypto(orderID, senderUID, txID string) (*bpOrder, erro
 	}
 	s.auditLocked("customer", o, "crypto_claim", o.State, o.State, "")
 	if err := s.saveLocked(); err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 	cp := *o
+	alert := s.Alert
+	s.mu.Unlock()
+	if alert != nil {
+		alert("crypto_claim", cp.Code)
+	}
 	return &cp, nil
 }
 
@@ -1038,18 +1305,6 @@ func (s *bpService) RunScheduler(stop <-chan struct{}, every time.Duration) {
 	}
 }
 
-// TelegramForAccount resolves an account ref to its linked Telegram user.
-func (s *bpService) TelegramForAccount(accountRef string) (int64, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, l := range s.state.Links {
-		if l.Used && l.AccountRef == accountRef && l.TelegramID != 0 {
-			return l.TelegramID, true
-		}
-	}
-	return 0, false
-}
-
 // AccountForTelegram resolves a linked Telegram user to their account ref.
 func (s *bpService) AccountForTelegram(telegramID int64) (string, bool) {
 	s.mu.Lock()
@@ -1075,11 +1330,6 @@ func (s *Server) bp() *bpService {
 			// Owner approval wired to existing manual activation flow.
 			s.bpSvc.ManualActivator = s.bpManualActivate
 		}
-		if s.bpSvc != nil {
-			// Owner alerts on claims and customer confirmations on approval.
-			s.bpSvc.Alert = newBPAlert()
-			s.bpSvc.NotifyCustomer = newBPCustomerNotifier()
-		}
 	}
 	return s.bpSvc
 }
@@ -1102,11 +1352,13 @@ func (s *Server) bpAccount(r *http.Request) (string, bool) {
 
 func (s *Server) registerBlueprintPayments(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/catalog", s.handleBPCatalog)
+	mux.HandleFunc("GET /v1/orders", s.handleBPListOrders)
 	mux.HandleFunc("POST /v1/orders", s.handleBPCreateOrder)
 	mux.HandleFunc("GET /v1/orders/{id}", s.handleBPOrderStatus)
 	mux.HandleFunc("POST /v1/orders/{id}/cancel", s.handleBPCancel)
 	mux.HandleFunc("POST /v1/orders/{id}/crypto-claim", s.handleBPCryptoClaim)
 	mux.HandleFunc("POST /v1/link/code", s.handleBPLinkCode)
+	mux.HandleFunc("GET /v1/link/status", s.handleBPLinkStatus)
 	mux.HandleFunc("POST /v1/link/redeem", s.handleBPLinkRedeem)
 	mux.HandleFunc("POST /v1/webhooks/{provider}", s.handleBPWebhook)
 	mux.HandleFunc("GET /admin/orders", s.handleBPAdminOrders)
@@ -1114,6 +1366,21 @@ func (s *Server) registerBlueprintPayments(mux *http.ServeMux) {
 	mux.HandleFunc("POST /admin/orders/{id}/accept", s.handleBPAdminAccept)
 	mux.HandleFunc("POST /admin/orders/{id}/refund-mark", s.handleBPAdminRefund)
 	mux.HandleFunc("POST /admin/orders/{id}/resend", s.handleBPAdminResend)
+}
+
+func (s *Server) handleBPListOrders(w http.ResponseWriter, r *http.Request) {
+	acct, ok := s.bpAccount(r)
+	if !ok {
+		bpErr(w, http.StatusUnauthorized, "UNAUTHORIZED")
+		return
+	}
+	orders := s.bp().OrdersForAccount(acct)
+	out := make([]map[string]any, 0, len(orders))
+	for _, o := range orders {
+		out = append(out, bpOrderJSON(o))
+	}
+	w.Header().Set("X-Request-Id", bpRandomHex(8))
+	writeJSON(w, http.StatusOK, map[string]any{"orders": out})
 }
 
 func (s *Server) handleBPCatalog(w http.ResponseWriter, r *http.Request) {
@@ -1151,15 +1418,32 @@ func (s *Server) handleBPCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func bpOrderJSON(o *bpOrder) map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"order_id": o.ID, "code": o.Code, "state": o.State,
 		"amount": bpFormatMinor(o.AmountMinor, bpScale(o.Currency)), "currency": o.Currency,
 		"devices": o.Devices, "period_days": o.PeriodDays, "method": o.Method,
 		"expires_at": o.ExpiresAt.Format(time.RFC3339), "checkout": o.Checkout,
 	}
+	if o.Note != "" {
+		m["note"] = o.Note
+	}
+	if o.TxID != "" {
+		m["tx_id"] = o.TxID
+	}
+	if o.SenderUID != "" {
+		m["sender_uid"] = o.SenderUID
+	}
+	if o.Grant != nil {
+		m["grant"] = o.Grant
+	}
+	return m
 }
 
 func (s *Server) handleBPCreateOrder(w http.ResponseWriter, r *http.Request) {
+	if s.paySvc != nil {
+		bpErr(w, http.StatusGone, "ORDER_ENDPOINT_RETIRED")
+		return
+	}
 	acct, ok := s.bpAccount(r)
 	if !ok {
 		bpErr(w, http.StatusUnauthorized, "UNAUTHORIZED")
@@ -1278,12 +1562,59 @@ func (s *Server) handleBPLinkCode(w http.ResponseWriter, r *http.Request) {
 		bpErr(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
-	code, err := s.bp().LinkCode(acct)
+	bp := s.bp()
+	if !bp.rateOK("link:"+acct, 5) {
+		bpErr(w, http.StatusTooManyRequests, "RATE_LIMITED")
+		return
+	}
+	var code string
+	var err error
+	if s.paySvc != nil {
+		code, err = s.paySvc.LinkCode(acct)
+	} else {
+		code, err = bp.LinkCode(acct)
+	}
+	if errors.Is(err, ErrLinkAlreadyLinked) {
+		bpErr(w, http.StatusConflict, "ALREADY_LINKED")
+		return
+	}
 	if err != nil {
 		bpErr(w, http.StatusInternalServerError, "INVALID_REQUEST")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"code": code, "expires_in_seconds": 600})
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"code":               code,
+		"expires_in_seconds": 600,
+		"bot_username":       bpBotUsername(),
+	})
+}
+
+func (s *Server) handleBPLinkStatus(w http.ResponseWriter, r *http.Request) {
+	acct, ok := s.bpAccount(r)
+	if !ok {
+		bpErr(w, http.StatusUnauthorized, "UNAUTHORIZED")
+		return
+	}
+	var linked bool
+	var tgID int64
+	var pendingSec int
+	if s.paySvc != nil {
+		linked, tgID, pendingSec = s.paySvc.LinkStatus(acct)
+	} else {
+		linked, tgID, pendingSec = s.bp().LinkStatus(acct)
+	}
+	out := map[string]any{
+		"linked":           linked,
+		"bot_username":     bpBotUsername(),
+		"unlink_available": false,
+	}
+	if linked {
+		out["telegram_id"] = tgID
+	} else if pendingSec > 0 {
+		out["pending_expires_in_seconds"] = pendingSec
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleBPLinkRedeem(w http.ResponseWriter, r *http.Request) {
@@ -1302,7 +1633,13 @@ func (s *Server) handleBPLinkRedeem(w http.ResponseWriter, r *http.Request) {
 		bpErr(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	acct, err := s.bp().LinkRedeem(in.Code, in.TelegramID)
+	var acct string
+	var err error
+	if s.paySvc != nil {
+		acct, err = s.paySvc.LinkRedeem(in.Code, in.TelegramID)
+	} else {
+		acct, err = s.bp().LinkRedeem(in.Code, in.TelegramID)
+	}
 	if err != nil {
 		bpErr(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
@@ -1452,8 +1789,27 @@ func (s *bpService) BotCallback(ctx context.Context, accountRef, data string) bp
 	switch parts[1] {
 	case "plan":
 		if len(parts) == 3 {
-			return bpBotReply{Text: "Choose currency", Buttons: []string{
-				"pay:cur:RUB:" + parts[2], "pay:cur:USDT:" + parts[2]}}
+			devices, _ := strconv.Atoi(parts[2])
+			var btns []string
+			for _, cur := range []string{"RUB", "USDT", "USD", "NGN"} {
+				if _, ok := bpPriceMinor(cur, devices); !ok {
+					continue
+				}
+				hasMethod := false
+				for _, m := range bpCurrencyMethods(cur) {
+					if s.cfg.MasterEnabled && bpMethodEnabled(m) {
+						hasMethod = true
+						break
+					}
+				}
+				if hasMethod {
+					btns = append(btns, "pay:cur:"+cur+":"+parts[2])
+				}
+			}
+			if len(btns) == 0 {
+				return bpBotReply{Text: "No payment methods are enabled yet. Use the NEVERDARK app."}
+			}
+			return bpBotReply{Text: fmt.Sprintf("%s (%d devices, 30 days) — choose currency", bpPlanCodeForDevices(devices), devices), Buttons: btns}
 		}
 	case "cur":
 		if len(parts) == 4 {
@@ -1478,7 +1834,7 @@ func (s *bpService) BotCallback(ctx context.Context, accountRef, data string) bp
 			}
 			if o.Checkout.Type == "crypto_uid" {
 				return bpBotReply{Text: fmt.Sprintf("Order %s\nSend %s USDT to UID %s within 60 minutes.",
-					o.Code, bpTrimAmount(o.Checkout.Amount), o.Checkout.ToUID),
+					o.Code, o.Checkout.Amount, o.Checkout.ToUID),
 					Buttons: []string{"pay:check:" + o.ID, "pay:cancel:" + o.ID}}
 			}
 			return bpBotReply{Text: fmt.Sprintf("Order %s\nPay %s %s within 60 minutes: %s",
@@ -1494,9 +1850,15 @@ func (s *bpService) BotCallback(ctx context.Context, accountRef, data string) bp
 				return bpBotReply{Text: "Order not found."}
 			}
 			if parts[1] == "cancel" && o.State == bpAwaiting {
+				prev := o.State
+				prevAudit := len(s.state.Audit)
 				o.State = bpCancelled
 				s.auditLocked("bot", o, "cancel", bpAwaiting, bpCancelled, "")
-				_ = s.saveLocked()
+				if err := s.saveLocked(); err != nil {
+					o.State = prev
+					s.state.Audit = s.state.Audit[:prevAudit]
+					return bpBotReply{Text: "Could not cancel the order right now. Try again."}
+				}
 			}
 			return bpBotReply{Text: fmt.Sprintf("Order %s: %s", o.Code, o.State)}
 		}

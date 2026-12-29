@@ -99,12 +99,12 @@ func payErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrPayNotFound):
 		code, key = 404, "not_found"
-	case errors.Is(err, ErrPayBadState), errors.Is(err, ErrPayAlreadyExtend), errors.Is(err, ErrPayHashUsed), errors.Is(err, ErrPayMismatch):
+	case errors.Is(err, ErrPayBadState), errors.Is(err, ErrPayAlreadyExtend), errors.Is(err, ErrPayHashUsed), errors.Is(err, ErrPayMismatch), errors.Is(err, ErrIdemConflict), errors.Is(err, ErrRefundNeedsManual):
 		code, key = 409, "conflict"
+	case errors.Is(err, ErrAccountRevoked):
+		code, key = 403, "account_revoked"
 	case errors.Is(err, ErrPayWayOff), errors.Is(err, ErrPayNetworkNotSet), errors.Is(err, ErrPayCapReached), errors.Is(err, ErrPayNoSlot), errors.Is(err, ErrPayNoPrice):
 		code, key = 409, "unavailable"
-	case errors.Is(err, ErrPayComingSoon):
-		code, key = 409, "coming_soon"
 	case errors.Is(err, ErrPayTooManyOpen):
 		code, key = 429, "too_many_open_orders"
 	case errors.Is(err, ErrPayBadPlan), errors.Is(err, ErrPayBadNetwork), errors.Is(err, ErrPayBadNote),
@@ -189,13 +189,38 @@ func (h *PayHTTP) paymentCard(w http.ResponseWriter, r *http.Request) {
 		}
 		ways[way] = map[string]interface{}{"currency": cfg.Currency, "prices": prices}
 	}
+	tierPrices := map[string]map[string]map[string]string{}
+	for dev, byPlan := range st.TierPrices {
+		devKey := fmt.Sprintf("%d", dev)
+		for plan, byWay := range byPlan {
+			for way, minor := range byWay {
+				if !st.WaysOn[way] || minor <= 0 {
+					continue
+				}
+				if way == "usdt" && len(networks["usdt"]) == 0 {
+					continue
+				}
+				if tierPrices[devKey] == nil {
+					tierPrices[devKey] = map[string]map[string]string{}
+				}
+				if tierPrices[devKey][plan] == nil {
+					tierPrices[devKey][plan] = map[string]string{}
+				}
+				tierPrices[devKey][plan][way] = PayFormat(way, minor)
+			}
+		}
+	}
 	out["ways"] = ways
 	out["networks"] = networks
+	out["tierPrices"] = tierPrices
+	out["tiers"] = checkoutCatalog
+	out["minorUnitDigits"] = map[string]int{"RUB": 2, "USDT": 6, "NGN": 0}
+	out["version"] = checkoutPriceVersion
 	out["notice"] = payNotice
 	payJSON(w, 200, out)
 }
 
-// POST /orders {plan, way, network}   GET /orders -> my last 10 orders
+// POST /orders {plan, way, network, devices?}   GET /orders -> my last 10 orders
 func (h *PayHTTP) orders(w http.ResponseWriter, r *http.Request) {
 	acct, ok := h.acct(w, r)
 	if !ok {
@@ -203,18 +228,26 @@ func (h *PayHTTP) orders(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		var in struct{ Plan, Way, Network, Period string }
+		var in struct {
+			Plan    string `json:"plan"`
+			Way     string `json:"way"`
+			Network string `json:"network"`
+			Devices int    `json:"devices"`
+		}
 		if !payBody(w, r, &in) {
 			return
 		}
-		// The billing period is validated against the landing catalogue before an
-		// order exists; an unknown or unwired period is refused there.
-		o, err := h.Svc.CreateOrderForPeriod(acct, in.Plan, in.Period, in.Way, in.Network)
+		idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+		o, reused, err := h.Svc.CreateOrderWithIdempotency(acct, in.Plan, in.Way, in.Network, in.Devices, idemKey)
 		if err != nil {
 			payErr(w, err)
 			return
 		}
-		payJSON(w, 201, h.Svc.View(o))
+		status := 201
+		if reused {
+			status = 200
+		}
+		payJSON(w, status, h.Svc.View(o))
 	case http.MethodGet:
 		list := []PayOrderView{}
 		for _, o := range h.Svc.ListForAccount(acct) {
@@ -312,7 +345,7 @@ func (h *PayHTTP) adminClaims(w http.ResponseWriter, r *http.Request) {
 	for _, o := range h.Svc.Pending() {
 		out = append(out, h.adminView(o))
 	}
-	payJSON(w, 200, out)
+	payJSON(w, 200, map[string]interface{}{"claims": out})
 }
 
 // GET /admin/orders/{id} · POST /admin/orders/{id}/confirm|confirm-partial|reject|refund
@@ -368,6 +401,17 @@ func (h *PayHTTP) adminOrder(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		o, err = h.Svc.Refund(id, actor, in.Reason)
+	case "refund-review":
+		var in struct {
+			Reason            string `json:"reason"`
+			ExternalRef       string `json:"externalRef"`
+			Decision          string `json:"decision"`
+			ExternalConfirmed bool   `json:"externalConfirmed"`
+		}
+		if !payBody(w, r, &in) {
+			return
+		}
+		o, err = h.Svc.RefundReview(id, actor, in.Reason, in.ExternalRef, in.Decision, in.ExternalConfirmed)
 	default:
 		payJSON(w, 404, map[string]string{"error": "not_found"})
 		return
@@ -386,7 +430,7 @@ func (h *PayHTTP) adminUnmatched(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		payJSON(w, 200, h.Svc.ListUnmatched())
+		payJSON(w, 200, map[string]interface{}{"unmatched": h.Svc.ListUnmatched()})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -456,6 +500,21 @@ func (h *PayHTTP) adminSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		err := h.Svc.UpdateSettings(actor, func(c *PaySettings) {
 			c.Prices, c.WaysOn, c.DailyCapOrders, c.Details = in.Prices, in.WaysOn, in.DailyCapOrders, in.Details
+			if in.TierPrices != nil {
+				copied := make(map[int]map[string]map[string]int64, len(in.TierPrices))
+				for dev, byPlan := range in.TierPrices {
+					pm := make(map[string]map[string]int64, len(byPlan))
+					for plan, byWay := range byPlan {
+						wm := make(map[string]int64, len(byWay))
+						for way, val := range byWay {
+							wm[way] = val
+						}
+						pm[plan] = wm
+					}
+					copied[dev] = pm
+				}
+				c.TierPrices = copied
+			}
 			if in.WindowMin > 0 {
 				c.WindowMin = in.WindowMin
 			}

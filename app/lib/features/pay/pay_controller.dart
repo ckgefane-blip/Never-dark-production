@@ -9,19 +9,59 @@ import '../../domain/pay_models.dart';
 class PayController extends ChangeNotifier {
   static const _storage = FlutterSecureStorage();
   static const _kOpenOrderId = 'nd_open_pay_order_id';
+  static const _kPendingIdemSig = 'nd_pending_pay_idem_sig';
+  static const _kPendingIdemKey = 'nd_pending_pay_idem_key';
 
   String baseUrl = '';
   String accountKey = '';
 
   PayCardResponse? card;
+  BlueprintCatalog? bpCatalog;
+  BlueprintLinkCode? linkCode;
   PayOrderView? currentOrder;
   List<PayOrderView> recentOrders = const [];
   bool loadingCard = false;
+  bool loadingLink = false;
   bool busy = false;
   String errorMessage = '';
   String errorReason = '';
 
+  bool get useBlueprint => false;
+
+  VoidCallback? onOrderActivated;
+  final Set<String> _notifiedActiveOrderIds = <String>{};
+  String _pendingIdemSig = '';
+  String _pendingIdemKey = '';
   Timer? _pollTimer;
+
+  void _notifyIfActivated(PayOrderView ord, {VoidCallback? onActive}) {
+    if (ord.status != PayStatus.active) return;
+    if (_notifiedActiveOrderIds.add(ord.id)) {
+      onActive?.call();
+      onOrderActivated?.call();
+    }
+  }
+
+  String _idemKeyFor(int devices, String currency, String method) {
+    final sig = '$accountKey:$devices:$currency:$method';
+    if (_pendingIdemSig != sig || _pendingIdemKey.isEmpty) {
+      _pendingIdemSig = sig;
+      _pendingIdemKey =
+          'app-$devices-$currency-$method-${DateTime.now().microsecondsSinceEpoch}';
+    }
+    return _pendingIdemKey;
+  }
+
+  Future<void> clearCompletedOrder() async {
+    stopPolling();
+    currentOrder = null;
+    errorMessage = '';
+    errorReason = '';
+    _pendingIdemSig = '';
+    _pendingIdemKey = '';
+    await _storage.delete(key: _kOpenOrderId);
+    notifyListeners();
+  }
 
   void configure({required String baseUrl, required String accountKey}) {
     this.baseUrl = baseUrl;
@@ -50,7 +90,8 @@ class PayController extends ChangeNotifier {
     try {
       final savedId = await _storage.read(key: _kOpenOrderId);
       if (savedId != null && savedId.isNotEmpty) {
-        final ord = await PayApi.fetchOrder(baseUrl, accountKey, savedId);
+        final rawId = savedId.startsWith('bp:') ? savedId.substring(3) : savedId;
+        final ord = await PayApi.fetchOrder(baseUrl, accountKey, rawId);
         if (ord.status == PayStatus.created ||
             ord.status == PayStatus.claimed ||
             ord.status == PayStatus.partial ||
@@ -62,6 +103,7 @@ class PayController extends ChangeNotifier {
           }
           return;
         }
+        _notifyIfActivated(ord);
         await _storage.delete(key: _kOpenOrderId);
       }
     } catch (_) {}
@@ -75,29 +117,134 @@ class PayController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<PayOrderView?> createOrderForTier({
+    required int devices,
+    required String currency,
+    required String method,
+    required String legacyPlan,
+    required String legacyWay,
+    String legacyNetwork = '',
+    String? idempotencyKey,
+  }) async {
+    return createOrder(
+      plan: legacyPlan,
+      way: legacyWay,
+      network: legacyNetwork,
+      devices: devices,
+      idempotencyKey: idempotencyKey,
+    );
+  }
+
+  Future<PayOrderView?> claimCryptoTx({
+    required String txId,
+    String senderUid = '',
+  }) async {
+    final ord = currentOrder;
+    if (ord == null) return null;
+    return claim(senderUid.isNotEmpty ? '$txId ($senderUid)' : txId);
+  }
+
+  Future<BlueprintLinkCode?> requestTelegramLinkCode() async {
+    if (baseUrl.isEmpty || accountKey.isEmpty) return null;
+    loadingLink = true;
+    errorMessage = '';
+    errorReason = '';
+    notifyListeners();
+    try {
+      linkCode = await PayApi.createTelegramLinkCode(baseUrl, accountKey);
+      return linkCode;
+    } on PayError catch (e) {
+      errorReason = e.reason;
+      errorMessage = e.message;
+      return null;
+    } finally {
+      loadingLink = false;
+      notifyListeners();
+    }
+  }
+
+  Future<String> _persistentIdemKeyFor(
+    String plan,
+    String way,
+    String network,
+    int devices,
+  ) async {
+    final sig = '$accountKey:$plan:$way:$network:$devices';
+    if (_pendingIdemSig == sig && _pendingIdemKey.isNotEmpty) {
+      return _pendingIdemKey;
+    }
+    try {
+      final savedSig = await _storage.read(key: _kPendingIdemSig);
+      final savedKey = await _storage.read(key: _kPendingIdemKey);
+      if (savedSig == sig && savedKey != null && savedKey.isNotEmpty) {
+        _pendingIdemSig = sig;
+        _pendingIdemKey = savedKey;
+        return savedKey;
+      }
+    } catch (e) {
+      debugPrint('pay idem read failed: $e');
+    }
+    final fresh =
+        'v2-$plan-$way-$devices-${DateTime.now().microsecondsSinceEpoch}';
+    _pendingIdemSig = sig;
+    _pendingIdemKey = fresh;
+    try {
+      await _storage.write(key: _kPendingIdemSig, value: sig);
+      await _storage.write(key: _kPendingIdemKey, value: fresh);
+    } catch (e) {
+      debugPrint('pay idem write failed: $e');
+    }
+    return fresh;
+  }
+
+  Future<void> _clearPendingIdemKey() async {
+    _pendingIdemSig = '';
+    _pendingIdemKey = '';
+    try {
+      await _storage.delete(key: _kPendingIdemSig);
+      await _storage.delete(key: _kPendingIdemKey);
+    } catch (e) {
+      debugPrint('pay idem clear failed: $e');
+    }
+  }
+
   Future<PayOrderView?> createOrder({
     required String plan,
     required String way,
     String network = '',
+    int devices = 0,
+    String? idempotencyKey,
   }) async {
     busy = true;
     errorMessage = '';
     errorReason = '';
     notifyListeners();
     try {
+      final key = (idempotencyKey != null && idempotencyKey.isNotEmpty)
+          ? idempotencyKey
+          : await _persistentIdemKeyFor(plan, way, network, devices);
       final ord = await PayApi.createOrder(
         baseUrl,
         accountKey,
         plan: plan,
         way: way,
         network: network,
+        devices: devices,
+        idempotencyKey: key,
       );
-      currentOrder = ord;
+      // Persist the open order ID BEFORE clearing the pending idempotency key
+      // so a crash between the two writes never loses recovery state.
       await _storage.write(key: _kOpenOrderId, value: ord.id);
+      await _clearPendingIdemKey();
+      currentOrder = ord;
       return ord;
     } on PayError catch (e) {
       errorReason = e.reason;
       errorMessage = e.message;
+      // Clear key only on definitive client/policy rejection, keep on timeout/5xx.
+      if (e.statusCode >= 400 && e.statusCode < 500 && e.statusCode != 408 && e.statusCode != 429) {
+        await _clearPendingIdemKey();
+      }
       return null;
     } finally {
       busy = false;
@@ -159,7 +306,11 @@ class PayController extends ChangeNotifier {
     busy = true;
     notifyListeners();
     try {
-      await PayApi.voidOrder(baseUrl, accountKey, ord.id);
+      if (ord.isBlueprint) {
+        await PayApi.cancelBlueprintOrder(baseUrl, accountKey, ord.id);
+      } else {
+        await PayApi.voidOrder(baseUrl, accountKey, ord.id);
+      }
       await _storage.delete(key: _kOpenOrderId);
       currentOrder = null;
       stopPolling();
@@ -174,10 +325,40 @@ class PayController extends ChangeNotifier {
     }
   }
 
+  Future<PayOrderView?> checkCurrentOrderStatus({VoidCallback? onActive}) async {
+    final ord = currentOrder;
+    if (ord == null || baseUrl.isEmpty || accountKey.isEmpty) return null;
+    try {
+      final fresh = ord.isBlueprint
+          ? await PayApi.fetchBlueprintOrder(baseUrl, accountKey, ord.id)
+          : await PayApi.fetchOrder(baseUrl, accountKey, ord.id);
+      currentOrder = fresh;
+      errorMessage = '';
+      errorReason = '';
+      if (fresh.status == PayStatus.active) {
+        stopPolling();
+        await _storage.delete(key: _kOpenOrderId);
+        _notifyIfActivated(fresh, onActive: onActive);
+      } else if (fresh.status == PayStatus.refunded ||
+          fresh.status == PayStatus.voided) {
+        stopPolling();
+        await _storage.delete(key: _kOpenOrderId);
+      }
+      notifyListeners();
+      return fresh;
+    } on PayError catch (e) {
+      errorReason = e.reason;
+      errorMessage = e.message;
+      notifyListeners();
+      return null;
+    }
+  }
+
   void selectOrder(PayOrderView ord) {
     currentOrder = ord;
     notifyListeners();
-    if (ord.status == PayStatus.claimed) {
+    if (ord.status == PayStatus.claimed ||
+        (ord.isBlueprint && ord.status == PayStatus.created)) {
       startPolling();
     }
   }
@@ -191,14 +372,16 @@ class PayController extends ChangeNotifier {
         return;
       }
       try {
-        final fresh = await PayApi.fetchOrder(baseUrl, accountKey, ord.id);
+        final fresh = ord.isBlueprint
+            ? await PayApi.fetchBlueprintOrder(baseUrl, accountKey, ord.id)
+            : await PayApi.fetchOrder(baseUrl, accountKey, ord.id);
         currentOrder = fresh;
         errorMessage = '';
         errorReason = '';
         if (fresh.status == PayStatus.active) {
           stopPolling();
           await _storage.delete(key: _kOpenOrderId);
-          onActive?.call();
+          _notifyIfActivated(fresh, onActive: onActive);
         } else if (fresh.status == PayStatus.refunded ||
             fresh.status == PayStatus.voided) {
           stopPolling();

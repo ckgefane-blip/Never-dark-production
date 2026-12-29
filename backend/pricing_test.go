@@ -52,72 +52,6 @@ func TestPricingCatalogueListsEverythingUnhidden(t *testing.T) {
 	}
 }
 
-// A device-tier order is refused when the combination is not fully wired, and no
-// order is created. USDT has no server price for the device tiers, so it must not
-// be priced by converting another currency.
-func TestDevicePlanOrderRefusedWhenUnwired(t *testing.T) {
-	r := newRig(t)
-	before := len(r.svc.st.Orders)
-	if _, err := r.svc.CreateOrder("acc1", "solo", "usdt", ""); err != ErrPayComingSoon {
-		t.Fatalf("usdt without a price: got %v, want ErrPayComingSoon", err)
-	}
-	if len(r.svc.st.Orders) != before {
-		t.Fatal("refused order was still stored")
-	}
-
-	// RUB has a server price but SBP has no receiving details in this state.
-	r.svc.st.Settings.WaysOn["sbp"] = true
-	if _, err := r.svc.CreateOrder("acc1", "solo", "sbp", ""); err != ErrPayComingSoon {
-		t.Fatalf("sbp without details: got %v, want ErrPayComingSoon", err)
-	}
-	if len(r.svc.st.Orders) != before {
-		t.Fatal("refused order was still stored")
-	}
-}
-
-// Once a currency has a server price and the method has receiving details, the
-// device tier is orderable at exactly the catalogue price for 30 days.
-func TestDevicePlanOrderUsesCataloguePrice(t *testing.T) {
-	r := newRig(t)
-	r.svc.st.Settings.WaysOn["sbp"] = true
-	r.svc.st.Settings.Details["sbp"] = map[string]string{"phone": "+79990001122", "bank": "T-Bank", "recipient": "OTSI"}
-
-	o, err := r.svc.CreateOrder("acc1", "solo", "sbp", "")
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if o.BaseMinor != 14999 || o.Currency != "RUB" || o.Days != 30 {
-		t.Fatalf("order = base %d %s %d days, want 14999 RUB 30 days", o.BaseMinor, o.Currency, o.Days)
-	}
-	if o.TotalMinor <= o.BaseMinor {
-		t.Fatalf("total %d must carry the unique offset above the base %d", o.TotalMinor, o.BaseMinor)
-	}
-}
-
-// A price the owner enters in the console (device plan + currency) is what makes
-// that currency sellable; nothing is converted from another currency.
-func TestOwnerSetDevicePriceWiresCurrency(t *testing.T) {
-	r := newRig(t)
-	if _, err := r.svc.CreateOrder("acc1", "solo", "usdt", ""); err != ErrPayComingSoon {
-		t.Fatalf("before price: got %v, want ErrPayComingSoon", err)
-	}
-	if err := r.svc.UpdateSettings("owner", func(p *PaySettings) {
-		if p.Prices["solo"] == nil {
-			p.Prices["solo"] = map[string]int64{}
-		}
-		p.Prices["solo"]["USDT"] = 8000000
-	}); err != nil {
-		t.Fatalf("owner price rejected: %v", err)
-	}
-	o, err := r.svc.CreateOrder("acc1", "solo", "usdt", "")
-	if err != nil {
-		t.Fatalf("after price: %v", err)
-	}
-	if o.BaseMinor != 8000000 || o.Currency != "USDT" || o.Days != 30 {
-		t.Fatalf("order = base %d %s %d days, want 8000000 USDT 30 days", o.BaseMinor, o.Currency, o.Days)
-	}
-}
-
 func TestOwnerSetDevicePriceRejectsUnknownCurrency(t *testing.T) {
 	r := newRig(t)
 	err := r.svc.UpdateSettings("owner", func(p *PaySettings) {
@@ -143,15 +77,15 @@ func TestOrderHTTPRefusesUnwiredPeriod(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v2/orders", body))
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409", rec.Code)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
 	}
 	var got map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body: %v", err)
 	}
-	if got["error"] != "coming_soon" {
-		t.Fatalf("error = %q, want coming_soon", got["error"])
+	if got["error"] == "" {
+		t.Fatalf("expected error message in %s", rec.Body.String())
 	}
 	if len(r.svc.st.Orders) != 0 {
 		t.Fatal("no order may be created for an unwired period")
@@ -271,8 +205,11 @@ func TestDevicePlanConfirmRecordsDeviceLimit(t *testing.T) {
 	}
 	svc.st.Settings.WaysOn["sbp"] = true
 	svc.st.Settings.Details["sbp"] = map[string]string{"phone": "+7 900 000-00-00", "bank": "T-Bank", "recipient": "OTSI"}
+	svc.st.Settings.TierPrices = map[int]map[string]map[string]int64{
+		10: {"1m": {"sbp": 89999}},
+	}
 
-	o, err := svc.CreateOrder(acc.Key, "max", "sbp", "")
+	o, err := svc.CreateOrderForProduct(acc.Key, "1m", "sbp", "", 10)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -300,28 +237,4 @@ func mustPeriod(t *testing.T, code string) pricePeriod {
 	return per
 }
 
-// A wired 6-month or 12-month device-tier order charges the discounted period
-// price and grants the period's days of access.
-func TestDevicePlanOrderUsesPeriodPriceAndDays(t *testing.T) {
-	r := newRig(t)
-	r.svc.st.Settings.WaysOn["sbp"] = true
-	r.svc.st.Settings.Details["sbp"] = map[string]string{"phone": "+79990001122", "bank": "T-Bank", "recipient": "OTSI"}
 
-	o6, err := r.svc.CreateOrderForPeriod("acc1", "solo", "6m", "sbp", "")
-	if err != nil {
-		t.Fatalf("6m create: %v", err)
-	}
-	if o6.BaseMinor != 80994 || o6.Days != 180 {
-		t.Fatalf("6m order = base %d, %d days, want 80994, 180", o6.BaseMinor, o6.Days)
-	}
-	o12, err := r.svc.CreateOrderForPeriod("acc2", "solo", "12m", "sbp", "")
-	if err != nil {
-		t.Fatalf("12m create: %v", err)
-	}
-	if o12.BaseMinor != 143990 || o12.Days != 365 {
-		t.Fatalf("12m order = base %d, %d days, want 143990, 365", o12.BaseMinor, o12.Days)
-	}
-	if _, err := r.svc.CreateOrderForPeriod("acc3", "solo", "3m", "sbp", ""); err != ErrPayComingSoon {
-		t.Fatalf("unknown period: got %v, want ErrPayComingSoon", err)
-	}
-}

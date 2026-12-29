@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -23,26 +24,49 @@ type Server struct {
 	bpSvc       *bpService
 	hookSecret  string
 	trialIPs    *trialIPLimiter
+	payInitErr  error
 }
 
 func NewServer(store *Store) *Server {
 	payPath := "data/payments.json"
 	codesPath := "data/pay_codes.json"
+	bpPath := "data/pay_blueprint.json"
 	if store != nil && store.filePath != "" {
 		dir := filepath.Dir(store.filePath)
 		payPath = filepath.Join(dir, "payments.json")
 		codesPath = filepath.Join(dir, "pay_codes.json")
+		bpPath = filepath.Join(dir, "pay_blueprint.json")
 	}
+	var payInitErr error
 	paySvc, err := NewPayService(payPath, store)
 	if err != nil {
 		paySvc = nil
+		payInitErr = err
+		log.Printf("pay service init failed (fail-closed): %v", err)
 	} else {
-		seedPaySettingsFromEnv(paySvc)
-		wirePayNotify(paySvc)
+		if migrated, merr := paySvc.MigrateBlueprintLinks(bpPath); merr != nil {
+			log.Printf("pay link migration failed (fail-closed): %v", merr)
+			paySvc = nil
+			payInitErr = merr
+		} else if migrated > 0 {
+			log.Printf("pay migrated %d Telegram link(s) from blueprint", migrated)
+		}
+		if paySvc != nil {
+			seedPaySettingsFromEnv(paySvc)
+			if repaired, rerr := paySvc.ReconcileDurableReceipts(); rerr != nil {
+				log.Printf("pay reconcile failed (fail-closed): %v", rerr)
+				paySvc = nil
+				payInitErr = rerr
+			} else if repaired > 0 {
+				log.Printf("pay reconciled %d order(s) from durable receipts on startup", repaired)
+			}
+			wirePayNotify(paySvc)
+		}
 	}
 	return &Server{
 		store:       store,
 		paySvc:      paySvc,
+		payInitErr:  payInitErr,
 		codeStore:   NewPayCodeStore(codesPath),
 		adminSecret: os.Getenv("ADMIN_SECRET"),
 		hookSecret:  os.Getenv("WEBHOOK_SECRET"),
@@ -57,7 +81,6 @@ const trialsPerIPPerDay = 3
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/apk-meta", s.handleAPKMeta)
 	mux.HandleFunc("GET /v3/checkout/catalog", s.handleCheckoutCatalog)
 	mux.HandleFunc("GET /v3/checkout/orders/latest", s.handleCheckoutOrders)
 	mux.HandleFunc("GET /v3/checkout/orders/{id}", s.handleCheckoutOrders)
@@ -69,27 +92,38 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/accounts/subscription", s.handleAccountSubscription)
 	mux.HandleFunc("/sub/", s.handleSubscription)
 	mux.HandleFunc("/v1/node/clients", s.handleNodeClients)
+	mux.HandleFunc("/v1/node/clients/ack", s.handleNodeClientsAck)
+	mux.HandleFunc("/v1/admin/node-sync", s.handleAdminNodeSyncStatus)
 	mux.HandleFunc("/v1/gifts/redeem", s.handleRedeemGift)
 	mux.HandleFunc("/v1/admin/gifts", s.handleAdminCreateGift)
 	mux.HandleFunc("/v1/admin/nodes", s.handleAdminSetNodes)
-	if !envBool("DISABLE_LEGACY_V1_PAYMENTS") {
-		mux.HandleFunc("/v1/payments/providers", s.handlePaymentProviders)
-		mux.HandleFunc("/v1/payments/checkout", s.handleCheckout)
-		mux.HandleFunc("/v1/payments/direct-crypto", s.handleDirectCryptoOrder)
-		mux.HandleFunc("/v1/payments/direct-sbp", s.handleDirectSbpOrder)
-		mux.HandleFunc("/v1/payments/direct-ngn", s.handleDirectNgnOrder)
-		mux.HandleFunc("/v1/payments/mark-paid", s.handleMarkOrderPaid)
-		mux.HandleFunc("/v1/payments/verify-tx", s.handleVerifyTx)
-		mux.HandleFunc("/v1/payments/orders", s.handleOrderStatus)
-		mux.HandleFunc("/v1/admin/orders", s.handleAdminListOrders)
-		mux.HandleFunc("/v1/admin/approve-order", s.handleAdminApproveOrder)
-		mux.HandleFunc("/v1/payments/verify", s.handleVerifyOrder)
-		mux.HandleFunc("/v1/payments/webhook", s.handleWebhook)
-		mux.HandleFunc("/v1/payments/webhook/paystack", s.handlePaystackWebhook)
-		mux.HandleFunc("/v1/payments/webhook/stripe", s.handleStripeWebhook)
-		mux.HandleFunc("/v1/payments/webhook/nowpayments", s.handleNowPaymentsWebhook)
-		mux.HandleFunc("/v1/payments/webhook/yookassa", s.handleYooKassaWebhook)
+	// Code-level retirement of legacy /v1/payments/* mutating routes (410 Gone)
+	// regardless of DISABLE_LEGACY_V1_PAYMENTS. Historical reads stay available.
+	retiredLegacy := func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusGone, map[string]string{
+			"error":   "legacy_payment_retired",
+			"message": "Legacy /v1/payments mutation endpoints are retired. Use /v2/orders.",
+		})
 	}
+	for _, p := range []string{
+		"/v1/payments/checkout",
+		"/v1/payments/direct-crypto",
+		"/v1/payments/direct-sbp",
+		"/v1/payments/direct-ngn",
+		"/v1/payments/mark-paid",
+		"/v1/payments/verify-tx",
+		"/v1/payments/verify",
+		"/v1/payments/webhook",
+		"/v1/payments/webhook/paystack",
+		"/v1/payments/webhook/stripe",
+		"/v1/payments/webhook/nowpayments",
+		"/v1/payments/webhook/yookassa",
+		"/v1/admin/approve-order",
+	} {
+		mux.HandleFunc(p, retiredLegacy)
+	}
+	mux.HandleFunc("/v1/payments/orders", s.handleOrderStatus)
+	mux.HandleFunc("/v1/admin/orders", s.handleAdminListOrders)
 	mux.HandleFunc("/admin", s.handleAdminDashboard)
 	mux.HandleFunc("/v1/nodes", s.handleNodes)
 	mux.HandleFunc("/v1/weather", s.handleWeather)
@@ -118,6 +152,27 @@ func (s *Server) Handler() http.Handler {
 			Prefix: "/v2",
 		}).Register(mux)
 		RegisterV2Extensions(mux, s, s.codeStore, roleAuth)
+	} else if s.payInitErr != nil {
+		unavail := func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":   "payment_unavailable",
+				"message": "Payment service failed startup reconciliation and is disabled.",
+			})
+		}
+		for _, p := range []string{
+			"/v2/payment-card",
+			"/v2/orders",
+			"/v2/orders/",
+			"/v2/admin/claims",
+			"/v2/admin/orders/",
+			"/v2/admin/unmatched",
+			"/v2/admin/unmatched/",
+			"/v2/admin/settings",
+			"/v2/admin/summary",
+			"/v2/admin/ledger.csv",
+		} {
+			mux.HandleFunc(p, unavail)
+		}
 	}
 	return mux
 }
@@ -201,9 +256,16 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	// A free trial is given once per device, and at most trialsPerIPPerDay per
 	// address, so clearing app data or scripting new device IDs stops paying out.
 	// Over the cap the account is still created, just without trial days.
-	grantTrial := !s.store.DeviceHadTrial(req.DeviceID) &&
-		(s.trialIPs == nil || s.trialIPs.allow(clientIP(r)))
-	acc := s.store.RegisterAccountWithTrial(req.DeviceID, req.DeviceName, req.Platform, grantTrial)
+	ipSecret := strings.TrimSpace(os.Getenv("TRIAL_IP_HMAC_SECRET"))
+	if ipSecret == "" {
+		ipSecret = s.adminSecret
+	}
+	acc, err := s.store.RegisterAccountWithTrialAndIPErr(req.DeviceID, req.DeviceName, req.Platform, clientIP(r), ipSecret, trialsPerIPPerDay)
+	if err != nil {
+		log.Printf("register account persist failed: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "account_persistence_failed"})
+		return
+	}
 	writeJSON(w, http.StatusCreated, accountPayload(acc))
 }
 

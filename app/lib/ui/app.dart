@@ -15,6 +15,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../features/pay/checkout_plan_screen.dart';
 import '../features/pay/pay_controller.dart';
+import '../features/pay/telegram_link_card.dart';
 import '../platform/android_vpn_bridge.dart';
 import '../services/app_update.dart';
 import '../services/control_plane_client.dart';
@@ -607,6 +608,9 @@ class _NeverdarkAppState extends State<NeverdarkApp>
       return;
     }
     _payCtrl.configure(baseUrl: _controlPlaneUrl, accountKey: _accountKey);
+    _payCtrl.onOrderActivated = () {
+      if (mounted) unawaited(_syncAccountFromBackend());
+    };
     unawaited(_payCtrl.loadPaymentCard());
     unawaited(_payCtrl.restoreOpenOrderIfAny());
     unawaited(_payCtrl.refreshOrders());
@@ -811,10 +815,13 @@ class _NeverdarkAppState extends State<NeverdarkApp>
           state == 'RECONNECTING';
       if (state == 'CONNECTED') {
         _connectedAt ??= DateTime.now();
-      } else if (state == 'DISCONNECTED') {
+        _connecting = false;
+      } else if (state == 'DISCONNECTED' ||
+          state == 'FAILED' ||
+          state == 'ERROR' ||
+          state == 'CONFIG_REQUIRED' ||
+          state == 'PERMISSION_REQUIRED') {
         _connectedAt = null;
-      }
-      if (state == 'CONNECTED' || state == 'DISCONNECTED') {
         _connecting = false;
       }
     });
@@ -1588,6 +1595,7 @@ class _NeverdarkAppState extends State<NeverdarkApp>
               final installing = _updateDownloadState == 'installing';
               final starting = _updateDownloadState == 'starting';
               final needPerm = _updateDownloadState == 'permission_required';
+              final cancelled = _updateDownloadState == 'cancelled';
               final hasErr = _updateDownloadState == 'error';
               String body = 'NEVERDARK $label is ready to download.';
               String primaryLabel = 'Update';
@@ -1605,6 +1613,10 @@ class _NeverdarkAppState extends State<NeverdarkApp>
                 primaryLabel = 'Opening installer…';
               } else if (starting) {
                 primaryLabel = 'Checking permission…';
+              } else if (cancelled) {
+                body =
+                    'Installation was cancelled. Tap Update whenever you are ready to install $label.';
+                primaryLabel = 'Update';
               } else if (needPerm) {
                 body = 'Android needs permission for NEVERDARK to install '
                     'updates. In Settings, turn on “Allow from this source” '
@@ -1878,6 +1890,16 @@ class _NeverdarkAppState extends State<NeverdarkApp>
       final codeTag = _errorCode.isNotEmpty ? '[$_errorCode] ' : '';
       statusSub =
           '$codeTag${_lastError.isNotEmpty ? _lastError : 'Route verification failed'}';
+    } else if (_nativeState == 'FAILED' || _nativeState == 'ERROR') {
+      statusHeadline = 'Connection failed';
+      final codeTag = _errorCode.isNotEmpty ? '[$_errorCode] ' : '';
+      statusSub =
+          '$codeTag${_lastError.isNotEmpty ? _lastError : 'Tap Fix connection for diagnostics'}';
+    } else if (_nativeState == 'PERMISSION_REQUIRED') {
+      statusHeadline = 'VPN permission needed';
+      statusSub = _lastError.isNotEmpty
+          ? _lastError
+          : 'Allow Android VPN access to connect';
     } else if (_nativeState == 'CONFIG_REQUIRED') {
       statusHeadline = 'Endpoint needed';
       statusSub = 'Import a server URI or Xray JSON in Settings';
@@ -1886,7 +1908,9 @@ class _NeverdarkAppState extends State<NeverdarkApp>
       statusSub = '${sessionDurationText()} · $_activeEngine';
     } else {
       statusHeadline = t('notConnected');
-      statusSub = 'Tap to connect';
+      final codeTag = _errorCode.isNotEmpty ? '[$_errorCode] ' : '';
+      statusSub =
+          _lastError.isNotEmpty ? '$codeTag$_lastError' : 'Tap to connect';
     }
 
     final displayLocation =
@@ -2050,6 +2074,7 @@ class _NeverdarkAppState extends State<NeverdarkApp>
             if (_nativeState == 'DEGRADED' ||
                 _nativeState == 'RECONNECTING' ||
                 _nativeState == 'ERROR' ||
+                _nativeState == 'FAILED' ||
                 _lastError.isNotEmpty) ...[
               const SizedBox(height: 10),
               Center(
@@ -2442,9 +2467,30 @@ class _NeverdarkAppState extends State<NeverdarkApp>
   }
 
   String get _accountPlanName {
-    if (_accountPlanCode == 'TRIAL' || !_entitlementActive) return 'Trial';
+    if (_accountPlanCode == 'TRIAL') return 'Trial';
+    if (!_entitlementActive) {
+      if (_verifiedEntitlementKey == _accountKey) {
+        return _accountPlanCode == 'NONE' ? 'No active plan' : 'Expired';
+      }
+      return 'Trial';
+    }
+    if (_accountPlanCode == 'GIFT') return 'Gift pass';
+    if (_accountPlanCode != null && _accountPlanCode!.isNotEmpty) {
+      switch (_accountPlanCode!.toUpperCase()) {
+        case 'SOLO':
+          return 'Solo';
+        case 'PLUS':
+          return 'Plus';
+        case 'FAMILY':
+          return 'Family';
+        case 'MAX':
+          return 'Max';
+      }
+    }
     final deviceLimit = _paidDeviceLimit;
-    return deviceLimit == null ? 'Plan' : planTierName(deviceLimit);
+    return (deviceLimit == null || deviceLimit <= 0)
+        ? 'Plan'
+        : planTierName(deviceLimit);
   }
 
   Widget _buildAccountScreen(BuildContext context, NdColors c) {
@@ -2624,7 +2670,7 @@ class _NeverdarkAppState extends State<NeverdarkApp>
                       style: TextStyle(color: c.textSecondary, fontSize: 13),
                     ),
                     Text(
-                      '${_devices.length} of ${_paidDeviceLimit ?? 3}',
+                      '${_devices.length} of ${(_paidDeviceLimit != null && _paidDeviceLimit! > 0) ? _paidDeviceLimit! : (_accountPlanCode == 'TRIAL' ? 1 : 3)}',
                       style: TextStyle(
                         color: c.textPrimary,
                         fontSize: 13,
@@ -2848,6 +2894,20 @@ class _NeverdarkAppState extends State<NeverdarkApp>
           ),
         ),
         const SizedBox(height: 14),
+        if (activeKey.isNotEmpty) ...[
+          TelegramLinkCard(
+            baseUrl: _controlPlaneUrl,
+            accountKey: activeKey,
+            cardColor: c.surface,
+            borderColor: c.border,
+            accentColor: c.accent,
+            textPrimary: c.textPrimary,
+            textSecondary: c.textSecondary,
+            textMuted: c.textMuted,
+            textOnAccent: c.textOnAccent,
+          ),
+          const SizedBox(height: 14),
+        ],
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [

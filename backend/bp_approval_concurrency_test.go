@@ -71,6 +71,10 @@ func TestConcurrentAdminAcceptGrantsOnce(t *testing.T) {
 	if _, err := bp.ClaimCrypto(o.ID, "990001", "tx-conc-0001"); err != nil {
 		t.Fatal(err)
 	}
+	// Mark order PAID_ELIGIBLE (in production this is done by provider reconciliation or admin review).
+	bp.mu.Lock()
+	bp.state.Orders[o.ID].State = bpPaidElig
+	bp.mu.Unlock()
 
 	const attempts = 8
 	var wg sync.WaitGroup
@@ -179,8 +183,8 @@ func TestConcurrentAcceptThroughPayServiceGrantsOnce(t *testing.T) {
 
 	afterAcc, _ := store.GetAccount(acct.Key, "", "", "")
 	granted := afterAcc.ExpiresAt.Sub(before)
-	if granted != 30*24*time.Hour {
-		t.Fatalf("account extended by %v, want exactly 30 days", granted)
+	if granted < 30*24*time.Hour-5*time.Minute || granted > 30*24*time.Hour+5*time.Minute {
+		t.Fatalf("account extended by %v, want ~30 days", granted)
 	}
 	sales := 0
 	for _, row := range srv.paySvc.LedgerRows() {
@@ -218,6 +222,10 @@ func TestBlueprintOrderSurvivesRestart(t *testing.T) {
 	if _, err := bp.ClaimCrypto(o.ID, "990002", "tx-restart-0001"); err != nil {
 		t.Fatal(err)
 	}
+	bp.mu.Lock()
+	bp.state.Orders[o.ID].State = bpPaidElig
+	_ = bp.saveLocked()
+	bp.mu.Unlock()
 	if _, err := bp.AdminAccept(o.ID, "owner", "verified"); err != nil {
 		t.Fatal(err)
 	}

@@ -38,13 +38,13 @@ curl -X POST https://api.yourdomain.com/v1/admin/nodes \
 ```
 
 ## 3. Configure Real Receivers & Build Production APK
-1. Open `https://api.yourdomain.com/admin` → **Settings** and enter your real Bybit UID, TRC20 address, Russian SBP phone/bank/recipient, Nigerian bank account, and live prices.
+1. Open `https://api.yourdomain.com/admin` → **Settings** and enter your real Bybit UID, Russian SBP phone/bank/recipient, Nigerian bank account, and live prices. (USDT TRC20 is not supported; use Bybit UID internal transfer only.)
 2. In `app/android/app/src/main/AndroidManifest.xml`, remove `android:usesCleartextTraffic="true"`.
 3. Build signed production APK/AAB:
    ```bash
    flutter build apk --release --dart-define=CONTROL_PLANE_URL=https://api.yourdomain.com
    ```
-4. Run the `$1` real-money test across **Bybit UID**, **TRC20**, **SBP**, and **NGN** before opening to customers.
+4. Run the `$1` real-money test across **Bybit UID**, **SBP**, and **NGN** before opening to customers.
 
 ## 4. Publish an Android release and announce it on Telegram
 

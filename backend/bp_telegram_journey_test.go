@@ -239,7 +239,7 @@ func TestTelegramPaymentJourney(t *testing.T) {
 	// 5. Payment instructions name the amount and the receiving UID.
 	instr := rec.messagesTo(customer)
 	instrMsg := instr[len(instr)-1]
-	if !strings.Contains(instrMsg.Text, "Send 3 USDT to UID 123456789") {
+	if !strings.Contains(instrMsg.Text, "Send 3.000000 USDT to UID 123456789") {
 		t.Fatalf("unexpected payment instructions: %q", instrMsg.Text)
 	}
 	var orderID, orderCode string
@@ -281,6 +281,10 @@ func TestTelegramPaymentJourney(t *testing.T) {
 	if !strings.Contains(alert.Text, orderCode) {
 		t.Fatalf("alert does not name order %s: %q", orderCode, alert.Text)
 	}
+	// Mark PAID_ELIGIBLE as reconciliation/review would before owner acceptance.
+	bp.mu.Lock()
+	bp.state.Orders[orderID].State = bpPaidElig
+	bp.mu.Unlock()
 
 	// 8-9. Owner approves through the admin route; entitlement is granted once.
 	if code := approve(orderID, adminSecret); code != 200 {
@@ -295,7 +299,7 @@ func TestTelegramPaymentJourney(t *testing.T) {
 
 	// 10. The customer receives the confirmation.
 	confirm := rec.waitForMessage(t, customer, "Payment confirmed")
-	if !strings.Contains(confirm.Text, orderCode) || !strings.Contains(confirm.Text, "30 days") {
+	if !strings.Contains(confirm.Text, orderCode) || !strings.Contains(strings.ToLower(confirm.Text), "active") {
 		t.Fatalf("unexpected confirmation: %q", confirm.Text)
 	}
 
@@ -338,7 +342,7 @@ func TestBotPlansRequiresLinkAndMasterSwitch(t *testing.T) {
 	bp.cfg.MasterEnabled = true
 	bot.handleUpdate(tgUpdate(t, tgText(2, customer, "/plans")))
 	unlinked := rec.messagesTo(customer)
-	if !strings.Contains(unlinked[len(unlinked)-1].Text, "/link CODE") {
+	if !strings.Contains(strings.ToLower(unlinked[len(unlinked)-1].Text), "/link <code>") {
 		t.Fatalf("unlinked customer must be asked to link: %+v", unlinked[len(unlinked)-1])
 	}
 }

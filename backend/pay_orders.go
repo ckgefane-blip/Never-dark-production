@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -37,7 +38,6 @@ var (
 	ErrPayBadPlan       = errors.New("unknown plan")
 	ErrPayWayOff        = errors.New("this way of paying is switched off")
 	ErrPayNoPrice       = errors.New("price not set for this plan and way")
-	ErrPayComingSoon    = errors.New("this plan is coming soon")
 	ErrPayBadNetwork    = errors.New("unknown network")
 	ErrPayNetworkNotSet = errors.New("receiving details for this network are not set")
 	ErrPayTooManyOpen   = errors.New("too many open orders")
@@ -69,8 +69,8 @@ var payWays = map[string]payWay{
 }
 
 // Plan codes: map your app's plan codes onto these three.
-var payPlanDays = map[string]int{"1m": 30, "6m": 180, "12m": 365}
-var payPlanUSD = map[string]int64{"1m": 3, "6m": 8, "12m": 24}
+var payPlanDays = map[string]int{"1m": 30, "3m": 90, "12m": 365}
+var payPlanUSD = map[string]int64{"1m": 3, "3m": 8, "12m": 24}
 
 const (
 	payMaxSlots          = 99
@@ -85,6 +85,7 @@ type PayOrder struct {
 	Code           string     `json:"code"`
 	AccountKey     string     `json:"accountKey"`
 	Plan           string     `json:"plan"`
+	Devices        int        `json:"devices,omitempty"`
 	Days           int        `json:"days"`
 	Way            string     `json:"way"`
 	Network        string     `json:"network,omitempty"`
@@ -111,7 +112,14 @@ type PayOrder struct {
 	ConfirmedBy    string     `json:"confirmedBy,omitempty"`
 	ConfirmedAt    *time.Time `json:"confirmedAt,omitempty"`
 	RejectReason   string     `json:"rejectReason,omitempty"`
+	IdempotencyKey string     `json:"idempotencyKey,omitempty"`
+	ReqFingerprint string     `json:"reqFingerprint,omitempty"`
+	RefundStatus   string     `json:"refundStatus,omitempty"` // "" | "review_required" | "refunded"
+	RefundRef      string     `json:"refundRef,omitempty"`
+	RefundDecision string     `json:"refundDecision,omitempty"` // "" | "reversed" | "preserve_entitlement"
 }
+
+var ErrIdemConflict = errors.New("idempotency key reused with different request")
 
 type PayUnmatched struct {
 	ID             string    `json:"id"`
@@ -150,31 +158,61 @@ type PayAudit struct {
 }
 
 type PaySettings struct {
-	Prices           map[string]map[string]int64  `json:"prices"` // plan -> way -> base minor units
-	WaysOn           map[string]bool              `json:"waysOn"`
-	DailyCapOrders   map[string]int               `json:"dailyCapOrders"` // 0 = no cap
-	Details          map[string]map[string]string `json:"details"`        // way -> field -> value shown to customers
-	WindowMin        int                          `json:"windowMin"`
-	ExtendMin        int                          `json:"extendMin"`
-	ClaimedHoldHours int                          `json:"claimedHoldHours"`
-	TZ               string                       `json:"tz"`
-	Version          int                          `json:"version"`
+	Prices           map[string]map[string]int64            `json:"prices"`               // plan -> way -> base minor units (legacy/devices==0)
+	TierPrices       map[int]map[string]map[string]int64    `json:"tierPrices,omitempty"` // devices -> plan -> way -> base minor units
+	WaysOn           map[string]bool                        `json:"waysOn"`
+	DailyCapOrders   map[string]int                         `json:"dailyCapOrders"` // 0 = no cap
+	Details          map[string]map[string]string           `json:"details"`        // way -> field -> value shown to customers
+	WindowMin        int                                    `json:"windowMin"`
+	ExtendMin        int                                    `json:"extendMin"`
+	ClaimedHoldHours int                                    `json:"claimedHoldHours"`
+	TZ               string                                 `json:"tz"`
+	Version          int                                    `json:"version"`
+}
+
+// PayNotification is a durable, idempotent notification outbox entry stored
+// inside payments.json atomically alongside the corresponding order transition.
+// Delivery is at-least-once across process crashes; deterministic IDs prevent
+// duplicate enqueue operations.
+type PayNotification struct {
+	ID          string     `json:"id"` // "<orderID>:<event>"
+	OrderID     string     `json:"orderId"`
+	Event       string     `json:"event"` // claim_admin | active_customer | rejected_customer | refunded_customer
+	AccountKey  string     `json:"accountKey,omitempty"`
+	ChatID      int64      `json:"chatId,omitempty"` // 0 means unresolved at enqueue time
+	Text        string     `json:"text"`
+	Attempts    int        `json:"attempts"`
+	MaxAttempts int        `json:"maxAttempts,omitempty"`
+	NextAttempt time.Time  `json:"nextAttempt"`
+	SentAt      *time.Time `json:"sentAt,omitempty"`
+	LastError   string     `json:"lastError,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+}
+
+type PayTelegramLink struct {
+	Code       string    `json:"code"`
+	AccountRef string    `json:"account_ref"`
+	TelegramID int64     `json:"telegram_id,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	Used       bool      `json:"used"`
 }
 
 type payState struct {
-	Orders    map[string]*PayOrder `json:"orders"`
-	Unmatched []*PayUnmatched      `json:"unmatched"`
-	Ledger    []PayLedgerRow       `json:"ledger"`
-	Audit     []PayAudit           `json:"audit"`
-	HashOwner map[string]string    `json:"hashOwner"` // tx hash -> order id
-	Settings  PaySettings          `json:"settings"`
+	Orders        map[string]*PayOrder        `json:"orders"`
+	Unmatched     []*PayUnmatched             `json:"unmatched"`
+	Ledger        []PayLedgerRow              `json:"ledger"`
+	Audit         []PayAudit                  `json:"audit"`
+	HashOwner     map[string]string           `json:"hashOwner"` // tx hash -> order id
+	TelegramLinks map[string]*PayTelegramLink `json:"telegramLinks,omitempty"`
+	Notifications []PayNotification           `json:"notifications,omitempty"`
+	Settings      PaySettings                 `json:"settings"`
 }
 
 func defaultPaySettings() PaySettings {
 	return PaySettings{
 		Prices: map[string]map[string]int64{
 			"1m":  {"usdt": 3000000},
-			"6m":  {"usdt": 8000000},
+			"3m":  {"usdt": 8000000},
 			"12m": {"usdt": 24000000},
 		},
 		WaysOn:           map[string]bool{"usdt": true}, // sbp and ngn stay off until prices + details are set
@@ -190,9 +228,10 @@ func defaultPaySettings() PaySettings {
 
 func newPayState() *payState {
 	return &payState{
-		Orders:    map[string]*PayOrder{},
-		HashOwner: map[string]string{},
-		Settings:  defaultPaySettings(),
+		Orders:        map[string]*PayOrder{},
+		HashOwner:     map[string]string{},
+		TelegramLinks: map[string]*PayTelegramLink{},
+		Settings:      defaultPaySettings(),
 	}
 }
 
@@ -202,6 +241,9 @@ func (st *payState) fix() {
 	}
 	if st.HashOwner == nil {
 		st.HashOwner = map[string]string{}
+	}
+	if st.TelegramLinks == nil {
+		st.TelegramLinks = map[string]*PayTelegramLink{}
 	}
 	if st.Settings.Prices == nil {
 		st.Settings = defaultPaySettings()
@@ -227,21 +269,25 @@ type PayEntitler interface {
 	ReduceAccount(accountKey string, days int, now time.Time) error
 }
 
-// PayDeviceLimiter is optionally implemented by the entitlement store. A
-// device-tier plan (Solo/Plus/Family/Max) is sold with a device count, so the
-// account records it when the payment is confirmed. Stores that do not
-// implement it keep their previous behaviour.
-type PayDeviceLimiter interface {
-	SetPaidDeviceLimit(accountKey string, devices int) error
+// PayDurableEntitler is optionally implemented by Store to provide atomic,
+// receipt-backed day grants and compensating refunds across the two-file
+// (state.json / payments.json) persistence boundary.
+type PayDurableEntitler interface {
+	ApplyDayGrantForOrder(orderID, accountKey string, days int, now time.Time) (GrantReceipt, bool, error)
+	ApplyPlanGrantForOrderWithDuration(orderID, accountKey string, devices int, planCode string, durationDays int, now time.Time) (GrantReceipt, bool, error)
+	ApplyRefundForOrder(orderID, accountKey, actor, reason string, now time.Time) (GrantReceipt, bool, error)
+	GetGrantReceipt(orderID string) (GrantReceipt, bool)
 }
 
 type PayService struct {
-	mu     sync.Mutex
-	st     *payState
-	path   string
-	now    func() time.Time
-	ent    PayEntitler
-	Notify func(event string, o PayOrder) // optional: "claim", "active", "partial", "rejected", "expired"
+	mu           sync.Mutex
+	st           *payState
+	path         string
+	now          func() time.Time
+	ent          PayEntitler
+	Notify       func(event string, o PayOrder) // optional: "claim", "active", "partial", "rejected", "expired"
+	ChatResolver func(accountKey string) int64  // optional: resolves customer Telegram chat ID
+	AdminChatID  func() int64                   // optional: resolves owner Telegram chat ID
 }
 
 func NewPayService(path string, ent PayEntitler) (*PayService, error) {
@@ -294,6 +340,263 @@ func (s *PayService) notify(ev string, o PayOrder) {
 
 func (s *PayService) auditLocked(actor, action, target, detail string) {
 	s.st.Audit = append(s.st.Audit, PayAudit{At: s.now(), Actor: actor, Action: action, Target: target, Detail: detail})
+}
+
+const payMaxNotificationAttempts = 10
+
+func payBackoffDuration(attempts int) time.Duration {
+	if attempts <= 1 {
+		return 15 * time.Second
+	}
+	d := 15 * time.Second << (attempts - 1)
+	if d > 30*time.Minute {
+		return 30 * time.Minute
+	}
+	return d
+}
+
+// enqueueNotificationLocked appends a notification outbox row if its
+// deterministic "<orderID>:<event>" ID does not already exist. Caller holds s.mu.
+func (s *PayService) enqueueNotificationLocked(o *PayOrder, event string, chatID int64, text string, now time.Time) bool {
+	if o == nil || strings.TrimSpace(o.ID) == "" || strings.TrimSpace(event) == "" {
+		return false
+	}
+	id := o.ID + ":" + event
+	for i := range s.st.Notifications {
+		if s.st.Notifications[i].ID == id {
+			return false
+		}
+	}
+	if chatID == 0 {
+		log.Printf("pay notification queued without chat_id (id=%s event=%s)", id, event)
+	}
+	s.st.Notifications = append(s.st.Notifications, PayNotification{
+		ID:          id,
+		OrderID:     o.ID,
+		Event:       event,
+		AccountKey:  o.AccountKey,
+		ChatID:      chatID,
+		Text:        text,
+		MaxAttempts: payMaxNotificationAttempts,
+		NextAttempt: now,
+		CreatedAt:   now,
+	})
+	return true
+}
+
+func (s *PayService) resolveAdminChatID() int64 {
+	if s.AdminChatID != nil {
+		return s.AdminChatID()
+	}
+	return 0
+}
+
+func (s *PayService) resolveCustomerChatID(accountKey string) int64 {
+	if id, ok := s.telegramForAccountLocked(accountKey); ok {
+		return id
+	}
+	if s.ChatResolver != nil {
+		return s.ChatResolver(accountKey)
+	}
+	return 0
+}
+
+// DispatchNotifications attempts delivery of all due, unsent outbox rows.
+// Returns (sent, failed). Telegram failures never block entitlement fulfilment.
+func (s *PayService) DispatchNotifications(sender func(chatID int64, text string) error) (sent, failed int) {
+	if sender == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	now := s.now()
+	var due []int
+	for i := range s.st.Notifications {
+		n := &s.st.Notifications[i]
+		if n.SentAt != nil {
+			continue
+		}
+		maxA := n.MaxAttempts
+		if maxA <= 0 {
+			maxA = payMaxNotificationAttempts
+		}
+		if n.Attempts >= maxA {
+			continue
+		}
+		if !n.NextAttempt.IsZero() && now.Before(n.NextAttempt) {
+			continue
+		}
+		due = append(due, i)
+	}
+	type job struct {
+		idx    int
+		chatID int64
+		text   string
+		id     string
+		event  string
+		acct   string
+	}
+	jobs := make([]job, 0, len(due))
+	for _, idx := range due {
+		n := &s.st.Notifications[idx]
+		cid := n.ChatID
+		if cid == 0 {
+			if n.Event == "claim_admin" {
+				cid = s.resolveAdminChatID()
+			} else if n.AccountKey != "" {
+				cid = s.resolveCustomerChatID(n.AccountKey)
+			}
+			if cid != 0 {
+				n.ChatID = cid
+			}
+		}
+		jobs = append(jobs, job{idx: idx, chatID: cid, text: n.Text, id: n.ID, event: n.Event, acct: n.AccountKey})
+	}
+	s.mu.Unlock()
+
+	if len(jobs) == 0 {
+		return 0, 0
+	}
+
+	dirty := false
+	for _, j := range jobs {
+		var err error
+		if j.chatID == 0 {
+			err = errors.New("missing telegram chat id")
+			log.Printf("pay notification skipped (missing chat id, id=%s event=%s)", j.id, j.event)
+		} else {
+			err = sender(j.chatID, j.text)
+		}
+		s.mu.Lock()
+		n := &s.st.Notifications[j.idx]
+		if n.SentAt == nil {
+			t := s.now()
+			n.Attempts++
+			if err == nil {
+				n.SentAt = &t
+				n.LastError = ""
+				sent++
+			} else {
+				n.LastError = err.Error()
+				n.NextAttempt = t.Add(payBackoffDuration(n.Attempts))
+				failed++
+			}
+			dirty = true
+		}
+		s.mu.Unlock()
+	}
+	if dirty {
+		s.mu.Lock()
+		if err := s.save(); err != nil {
+			log.Printf("pay notification outbox save error: %v", err)
+		}
+		s.mu.Unlock()
+	}
+	return sent, failed
+}
+
+// ReconcileDurableReceipts recovers orders whose durable state.json receipt
+// succeeded before payments.json was saved (either grant or refund). Safe to
+// run repeatedly and never invents a grant or refund without a receipt.
+func (s *PayService) ReconcileDurableReceipts() (repaired int, err error) {
+	durable, ok := s.ent.(PayDurableEntitler)
+	if !ok {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	changed := false
+	for _, o := range s.st.Orders {
+		if o == nil {
+			continue
+		}
+		rec, found := durable.GetGrantReceipt(o.ID)
+		if !found {
+			continue
+		}
+		if rec.AccountKey != o.AccountKey {
+			log.Printf("pay reconcile conflict: order %s account mismatch", o.ID)
+			continue
+		}
+		recKind := rec.Kind
+		if recKind == "" {
+			recKind = "plan"
+		}
+		if o.Devices > 0 {
+			expectedPlan := bpPlanCodeForDevices(o.Devices)
+			if recKind != "plan" || rec.DeviceLimit != o.Devices || rec.PlanCode != expectedPlan {
+				log.Printf("pay reconcile conflict: order %s tier/plan mismatch (kind=%s dev=%d plan=%s vs order dev=%d plan=%s)",
+					o.ID, recKind, rec.DeviceLimit, rec.PlanCode, o.Devices, expectedPlan)
+				continue
+			}
+		} else if recKind != "days" {
+			// Historical Blueprint mirrored PayOrder has Devices==0 while the
+			// durable receipt carries DeviceLimit>0 and PlanCode. Accept as valid
+			// legacy compatibility without reinterpreting it as a new order.
+			if recKind == "plan" && rec.DeviceLimit > 0 && rec.PlanCode != "" {
+				// valid historical Blueprint plan receipt
+			} else {
+				log.Printf("pay reconcile conflict: order %s day-order matched non-day receipt kind=%s", o.ID, recKind)
+				continue
+			}
+		}
+		if rec.RefundedAt != nil {
+			if o.Status != PayRefunded {
+				if o.LedgerMinor > 0 {
+					s.ledgerLocked(o, "refund", -o.LedgerMinor, "reconciler", now)
+				}
+				o.Status = PayRefunded
+				if o.RejectReason == "" {
+					o.RejectReason = rec.RefundReason
+				}
+				s.enqueueNotificationLocked(o, "refunded_customer", s.resolveCustomerChatID(o.AccountKey),
+					fmt.Sprintf("Your NEVERDARK payment %s has been refunded.", o.Code), now)
+				s.auditLocked("reconciler", "reconcile-refund", o.ID, o.Code)
+				repaired++
+				changed = true
+			}
+			continue
+		}
+		if o.Status != PayActive && o.Status != PayRefunded {
+			target := o.ReceivedMinor
+			if target <= 0 {
+				target = o.TotalMinor
+			}
+			if post := target - o.LedgerMinor; post > 0 {
+				s.ledgerLocked(o, "sale", post, "reconciler", now)
+			}
+			if o.ReceivedMinor <= 0 {
+				o.ReceivedMinor = target
+			}
+			o.ShortfallMinor = 0
+			recDays := rec.Days
+			if recDays == 0 && recKind == "plan" {
+				recDays = 30
+			}
+			o.CreditedDays = recDays
+			o.Status = PayActive
+			if o.ConfirmedBy == "" {
+				o.ConfirmedBy = "reconciler"
+			}
+			if o.ConfirmedAt == nil {
+				t := rec.GrantedAt
+				o.ConfirmedAt = &t
+			}
+			e := rec.ExpiresAt
+			o.EndsAt = &e
+			s.enqueueNotificationLocked(o, "active_customer", s.resolveCustomerChatID(o.AccountKey),
+				fmt.Sprintf("Payment confirmed for order %s. Access extended until %s.", o.Code, e.UTC().Format("2006-01-02")), now)
+			s.auditLocked("reconciler", "reconcile-grant", o.ID, fmt.Sprintf("%s days=%d", o.Code, recDays))
+			repaired++
+			changed = true
+		}
+	}
+	if changed {
+		if err := s.save(); err != nil {
+			return repaired, err
+		}
+	}
+	return repaired, nil
 }
 
 func (s *PayService) loc() *time.Location {
@@ -420,36 +723,102 @@ func (s *PayService) RunExpiry(stop <-chan struct{}, every time.Duration) {
 
 // ---------- customer actions ----------
 
-// CreateOrder creates a device-tier order for the 1-month period (the default
-// used by the app and the older callers).
-func (s *PayService) CreateOrder(acct, plan, way, network string) (PayOrder, error) {
-	return s.CreateOrderForPeriod(acct, plan, "1m", way, network)
+// resolveBasePriceLocked returns the single authoritative base price in minor
+// units for (devices, plan, way). It never falls back to a flat duration price
+// when a specific device tier (devices > 0) has no configured tier price,
+// preventing silent price mismatches between the displayed tier and the order.
+func (s *PayService) resolveBasePriceLocked(plan, way string, devices int) (int64, error) {
+	if devices == 0 {
+		base := s.st.Settings.Prices[plan][way]
+		if base <= 0 {
+			return 0, ErrPayNoPrice
+		}
+		return base, nil
+	}
+	if byPlan, ok := s.st.Settings.TierPrices[devices]; ok {
+		if byWay, ok := byPlan[plan]; ok {
+			if base := byWay[way]; base > 0 {
+				return base, nil
+			}
+		}
+	}
+	return 0, ErrPayNoPrice
 }
 
-// CreateOrderForPeriod creates an order. Device-tier plans (solo/plus/family/max)
-// are priced from the landing catalogue for the requested billing period (1m,
-// 6m, 12m), never from the legacy duration prices; legacy plans (1m/6m/12m as
-// the plan code) ignore the period argument and keep their own price.
-func (s *PayService) CreateOrderForPeriod(acct, plan, period, way, network string) (PayOrder, error) {
+// CreateOrder creates a day-based manual payment order (backward-compatible).
+func (s *PayService) CreateOrder(acct, plan, way, network string) (PayOrder, error) {
+	return s.createOrderCore(acct, plan, way, network, 0, "", "")
+}
+
+// CreateOrderForProduct creates an order with an immutable backend-computed
+// product/price snapshot. Client-supplied prices are never accepted.
+// devices may be 0 (legacy duration-only) or a known tier (1, 3, 5, 10) with an
+// authoritative TierPrices entry configured in PaySettings.
+func (s *PayService) CreateOrderForProduct(acct, plan, way, network string, devices int) (PayOrder, error) {
+	o, _, err := s.CreateOrderWithIdempotency(acct, plan, way, network, devices, "")
+	return o, err
+}
+
+// CreateOrderWithIdempotency enforces account-scoped idempotency on order
+// creation. Same account + same key + same request fingerprint returns the
+// original order (reused=true); a different fingerprint fails closed with
+// ErrIdemConflict. Persistence failure rolls back the in-memory order.
+func (s *PayService) CreateOrderWithIdempotency(acct, plan, way, network string, devices int, idemKey string) (PayOrder, bool, error) {
+	if devices != 0 && !validPayTierDevices(devices) {
+		return PayOrder{}, false, ErrPayBadPlan
+	}
+	idemKey = strings.TrimSpace(idemKey)
+	fp := fmt.Sprintf("%s|%s|%s|%s|%d", acct, plan, way, network, devices)
+	if idemKey != "" {
+		s.mu.Lock()
+		for _, existing := range s.st.Orders {
+			if existing != nil && existing.AccountKey == acct && existing.IdempotencyKey == idemKey {
+				if existing.ReqFingerprint != "" && existing.ReqFingerprint != fp {
+					s.mu.Unlock()
+					return PayOrder{}, false, ErrIdemConflict
+				}
+				cp := *existing
+				s.mu.Unlock()
+				return cp, true, nil
+			}
+		}
+		s.mu.Unlock()
+	}
+	o, err := s.createOrderCore(acct, plan, way, network, devices, idemKey, fp)
+	if err != nil {
+		return PayOrder{}, false, err
+	}
+	return o, false, nil
+}
+
+func validPayTierDevices(devices int) bool {
+	for _, t := range checkoutCatalog {
+		if t.Devices == devices {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *PayService) createOrderCore(acct, plan, way, network string, devices int, idemKey, fp string) (PayOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
 	s.expireLocked(now)
 
-	days, ok := payPlanDays[plan]
-	devicePlan, isDevicePlan := landingPricePlan(plan)
-	var per pricePeriod
-	if isDevicePlan {
-		if period == "" {
-			period = "1m"
+	// Re-check idempotency under lock to make concurrent duplicate requests atomic.
+	if idemKey != "" {
+		for _, existing := range s.st.Orders {
+			if existing != nil && existing.AccountKey == acct && existing.IdempotencyKey == idemKey {
+				if existing.ReqFingerprint != "" && existing.ReqFingerprint != fp {
+					return PayOrder{}, ErrIdemConflict
+				}
+				return *existing, nil
+			}
 		}
-		var known bool
-		per, known = pricePeriodByCode(period)
-		if !known {
-			return PayOrder{}, ErrPayComingSoon
-		}
-		days, ok = per.Days, true
 	}
+
+	days, ok := payPlanDays[plan]
 	if !ok {
 		return PayOrder{}, ErrPayBadPlan
 	}
@@ -460,18 +829,12 @@ func (s *PayService) CreateOrderForPeriod(acct, plan, period, way, network strin
 	if acct == "" {
 		return PayOrder{}, ErrPayNotFound
 	}
-	base := s.st.Settings.Prices[plan][way]
-	if isDevicePlan {
-		q, known := priceQuoteFor(s.st.Settings, devicePlan.Code, per.Code, priceCurrencyForWay(way))
-		if !known || !q.Wired {
-			// Not fully wired: real price, receiving details and an order -> access
-			// path are all required. Refuse instead of converting or inventing a price.
-			return PayOrder{}, ErrPayComingSoon
-		}
-		base = q.PriceMinor
+	if revChecker, ok := s.ent.(interface{ IsAccountRevoked(string) bool }); ok && revChecker.IsAccountRevoked(acct) {
+		return PayOrder{}, ErrAccountRevoked
 	}
-	if base <= 0 {
-		return PayOrder{}, ErrPayNoPrice
+	base, err := s.resolveBasePriceLocked(plan, way, devices)
+	if err != nil {
+		return PayOrder{}, err
 	}
 	if way == "usdt" {
 		switch network {
@@ -541,16 +904,20 @@ func (s *PayService) CreateOrderForPeriod(acct, plan, period, way, network strin
 	}
 
 	o := &PayOrder{
-		ID: payNewID("po_"), Code: code, AccountKey: acct, Plan: plan, Days: days,
+		ID: payNewID("po_"), Code: code, AccountKey: acct, Plan: plan, Devices: devices, Days: days,
 		Way: way, Network: network, Currency: w.Currency,
 		BaseMinor: base, OffsetMinor: offset, TotalMinor: base + offset,
 		PriceVersion: s.st.Settings.Version, Status: PayCreated, CreatedAt: now,
-		ExpiresAt: now.Add(time.Duration(s.st.Settings.WindowMin) * time.Minute),
+		ExpiresAt:      now.Add(time.Duration(s.st.Settings.WindowMin) * time.Minute),
+		IdempotencyKey: idemKey, ReqFingerprint: fp,
 	}
+	prevAuditLen := len(s.st.Audit)
 	s.st.Orders[o.ID] = o
 	s.auditLocked("customer", "create", o.ID, fmt.Sprintf("%s %s %s %s", o.Code, plan, way, PayFormat(way, o.TotalMinor)))
 	if err := s.save(); err != nil {
-		return *o, err
+		delete(s.st.Orders, o.ID)
+		s.st.Audit = s.st.Audit[:prevAuditLen]
+		return PayOrder{}, err
 	}
 	return *o, nil
 }
@@ -593,6 +960,9 @@ func (s *PayService) Claim(id, acct, note string) (PayOrder, error) {
 	o.ClaimNote = note
 	o.Status = PayClaimed
 	o.RejectReason = ""
+	s.enqueueNotificationLocked(o, "claim_admin", s.resolveAdminChatID(),
+		fmt.Sprintf("PAYMENT CLAIM — %s (%s)\nWay: %s\nExpected: %s %s\nNote: %s\nKey: ...%s",
+			o.Code, o.Plan, o.Way, PayFormat(o.Way, o.TotalMinor), o.Currency, o.ClaimNote, last4(o.AccountKey)), now)
 	s.auditLocked("customer", "claim", o.ID, o.Code)
 	err := s.save()
 	s.notify("claim", *o)
@@ -669,6 +1039,280 @@ func (s *PayService) ListForAccount(acct string) []PayOrder {
 	return out
 }
 
+// FindOrder resolves an order by exact ID or human-readable code (case-insensitive).
+func (s *PayService) FindOrder(idOrCode string) (PayOrder, error) {
+	q := strings.TrimSpace(idOrCode)
+	if q == "" {
+		return PayOrder{}, ErrPayNotFound
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if o, ok := s.st.Orders[q]; ok && o != nil {
+		return *o, nil
+	}
+	for _, o := range s.st.Orders {
+		if o != nil && strings.EqualFold(o.Code, q) {
+			return *o, nil
+		}
+	}
+	return PayOrder{}, ErrPayNotFound
+}
+
+// FindOrderForAccount resolves an order by ID or code strictly owned by acct.
+func (s *PayService) FindOrderForAccount(acct, idOrCode string) (PayOrder, error) {
+	o, err := s.FindOrder(idOrCode)
+	if err != nil {
+		return PayOrder{}, err
+	}
+	if o.AccountKey != acct {
+		return PayOrder{}, ErrPayNotFound
+	}
+	return o, nil
+}
+
+// ListPendingClaims returns claimed, partial, and late-claim orders awaiting owner action.
+func (s *PayService) ListPendingClaims() []PayOrder {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.expireLocked(s.now()) > 0 {
+		_ = s.save()
+	}
+	var out []PayOrder
+	for _, o := range s.st.Orders {
+		if o != nil && (o.Status == PayClaimed || o.Status == PayPartial) {
+			out = append(out, *o)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out
+}
+
+// ---------- authoritative Telegram account linking ----------
+
+func (s *PayService) telegramForAccountLocked(acct string) (int64, bool) {
+	for _, l := range s.st.TelegramLinks {
+		if l != nil && l.Used && l.AccountRef == acct && l.TelegramID != 0 {
+			return l.TelegramID, true
+		}
+	}
+	return 0, false
+}
+
+func (s *PayService) accountForTelegramLocked(tgID int64) (string, bool) {
+	if tgID == 0 {
+		return "", false
+	}
+	for _, l := range s.st.TelegramLinks {
+		if l != nil && l.Used && l.TelegramID == tgID {
+			return l.AccountRef, true
+		}
+	}
+	return "", false
+}
+
+// TelegramForAccount returns the linked Telegram user ID for acct, if any.
+func (s *PayService) TelegramForAccount(acct string) (int64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.telegramForAccountLocked(acct)
+}
+
+// AccountForTelegram returns the linked NEVERDARK account key for tgID, if any.
+func (s *PayService) AccountForTelegram(tgID int64) (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.accountForTelegramLocked(tgID)
+}
+
+// LinkCode generates a single-use 8-char hex Telegram link code valid for 10 minutes.
+// Supersedes any previously unused code for the same account.
+func (s *PayService) LinkCode(acct string) (string, error) {
+	acct = strings.TrimSpace(acct)
+	if acct == "" {
+		return "", errors.New("account key required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.TelegramLinks == nil {
+		s.st.TelegramLinks = map[string]*PayTelegramLink{}
+	}
+	if _, already := s.telegramForAccountLocked(acct); already {
+		return "", ErrLinkAlreadyLinked
+	}
+	for c, l := range s.st.TelegramLinks {
+		if l != nil && l.AccountRef == acct && !l.Used {
+			delete(s.st.TelegramLinks, c)
+		}
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	code := strings.ToUpper(hex.EncodeToString(b))
+	s.st.TelegramLinks[code] = &PayTelegramLink{
+		Code:       code,
+		AccountRef: acct,
+		ExpiresAt:  s.now().UTC().Add(10 * time.Minute),
+	}
+	if err := s.save(); err != nil {
+		delete(s.st.TelegramLinks, code)
+		return "", err
+	}
+	return code, nil
+}
+
+// LinkRedeem consumes code and binds telegramID to its account.
+func (s *PayService) LinkRedeem(code string, telegramID int64) (string, error) {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if code == "" || telegramID <= 0 {
+		return "", ErrLinkCodeInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.TelegramLinks == nil {
+		return "", ErrLinkCodeInvalid
+	}
+	l, ok := s.st.TelegramLinks[code]
+	if !ok || l == nil {
+		return "", ErrLinkCodeInvalid
+	}
+	if l.Used {
+		return "", ErrLinkCodeUsed
+	}
+	if !s.now().UTC().Before(l.ExpiresAt) {
+		return "", ErrLinkCodeExpired
+	}
+	if existingAcct, taken := s.accountForTelegramLocked(telegramID); taken && existingAcct != l.AccountRef {
+		return "", ErrLinkTelegramTaken
+	}
+	if existingTG, linked := s.telegramForAccountLocked(l.AccountRef); linked && existingTG != telegramID {
+		return "", ErrLinkAlreadyLinked
+	}
+	l.Used = true
+	l.TelegramID = telegramID
+	if err := s.save(); err != nil {
+		l.Used = false
+		l.TelegramID = 0
+		return "", err
+	}
+	return l.AccountRef, nil
+}
+
+// LinkStatus reports linked state, Telegram ID, or remaining seconds on a pending code.
+func (s *PayService) LinkStatus(acct string) (linked bool, tgID int64, pendingSec int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id, ok := s.telegramForAccountLocked(acct); ok {
+		return true, id, 0
+	}
+	now := s.now().UTC()
+	for _, l := range s.st.TelegramLinks {
+		if l != nil && l.AccountRef == acct && !l.Used && now.Before(l.ExpiresAt) {
+			rem := int(l.ExpiresAt.Sub(now).Seconds())
+			if rem > pendingSec {
+				pendingSec = rem
+			}
+		}
+	}
+	return false, 0, pendingSec
+}
+
+// MigrateBlueprintLinks imports bpState.Links from pay_blueprint.json into
+// PayService.TelegramLinks. It is fail-closed on read errors, malformed JSON,
+// invalid records, and conflicting duplicate Telegram IDs. It is idempotent and
+// never overwrites existing PayService links or deletes the source file.
+func (s *PayService) MigrateBlueprintLinks(bpPath string) (migrated int, err error) {
+	if strings.TrimSpace(bpPath) == "" {
+		return 0, nil
+	}
+	raw, err := os.ReadFile(bpPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read blueprint links file: %w", err)
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return 0, errors.New("blueprint links file is empty")
+	}
+	var src struct {
+		Links map[string]*PayTelegramLink `json:"links"`
+	}
+	if err := json.Unmarshal(raw, &src); err != nil {
+		return 0, fmt.Errorf("decode blueprint links file: %w", err)
+	}
+	if len(src.Links) == 0 {
+		return 0, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.TelegramLinks == nil {
+		s.st.TelegramLinks = map[string]*PayTelegramLink{}
+	}
+
+	// Build map of existing used Telegram IDs -> account for conflict detection.
+	seenTG := map[int64]string{}
+	for _, l := range s.st.TelegramLinks {
+		if l != nil && l.Used && l.TelegramID != 0 {
+			seenTG[l.TelegramID] = l.AccountRef
+		}
+	}
+
+	keys := make([]string, 0, len(src.Links))
+	for k := range src.Links {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	added := map[string]*PayTelegramLink{}
+	for _, k := range keys {
+		l := src.Links[k]
+		if l == nil {
+			return 0, fmt.Errorf("invalid blueprint link entry for key %q: nil", k)
+		}
+		code := strings.ToUpper(strings.TrimSpace(l.Code))
+		if code == "" {
+			code = strings.ToUpper(strings.TrimSpace(k))
+		}
+		acct := strings.TrimSpace(l.AccountRef)
+		if code == "" || acct == "" {
+			return 0, fmt.Errorf("invalid blueprint link entry for key %q: missing code or account_ref", k)
+		}
+		if l.Used && l.TelegramID <= 0 {
+			return 0, fmt.Errorf("invalid used blueprint link %q: missing telegram_id", code)
+		}
+		if l.Used {
+			if prev, exists := seenTG[l.TelegramID]; exists && prev != acct {
+				return 0, fmt.Errorf("%w: telegram_id %d linked to multiple accounts", ErrLinkTelegramTaken, l.TelegramID)
+			}
+			seenTG[l.TelegramID] = acct
+		}
+		// Idempotent: never overwrite existing PayService link.
+		if _, exists := s.st.TelegramLinks[code]; exists {
+			continue
+		}
+		cp := *l
+		cp.Code = code
+		cp.AccountRef = acct
+		added[code] = &cp
+	}
+
+	if len(added) == 0 {
+		return 0, nil
+	}
+	for c, l := range added {
+		s.st.TelegramLinks[c] = l
+	}
+	if err := s.save(); err != nil {
+		for c := range added {
+			delete(s.st.TelegramLinks, c)
+		}
+		return 0, err
+	}
+	return len(added), nil
+}
+
 // ---------- owner actions ----------
 
 func (s *PayService) ledgerLocked(o *PayOrder, kind string, minor int64, actor string, now time.Time) {
@@ -715,16 +1359,28 @@ func (s *PayService) confirmLocked(o *PayOrder, actor string, received int64, no
 		}
 		days += int(extra)
 	}
-	if plan, isDevicePlan := landingPricePlan(o.Plan); isDevicePlan {
-		if lim, ok := s.ent.(PayDeviceLimiter); ok {
-			if err := lim.SetPaidDeviceLimit(o.AccountKey, plan.Devices); err != nil {
-				return *o, err
-			}
+	var end time.Time
+	var err error
+	if durable, ok := s.ent.(PayDurableEntitler); ok {
+		var rec GrantReceipt
+		var derr error
+		if o.Devices > 0 {
+			rec, _, derr = durable.ApplyPlanGrantForOrderWithDuration(o.ID, o.AccountKey, o.Devices, bpPlanCodeForDevices(o.Devices), days, now)
+		} else {
+			rec, _, derr = durable.ApplyDayGrantForOrder(o.ID, o.AccountKey, days, now)
 		}
-	}
-	end, err := s.ent.ExtendAccount(o.AccountKey, days, now)
-	if err != nil {
-		return *o, err
+		if derr != nil {
+			return *o, derr
+		}
+		end = rec.ExpiresAt
+		if rec.Days > 0 {
+			days = rec.Days
+		}
+	} else {
+		end, err = s.ent.ExtendAccount(o.AccountKey, days, now)
+		if err != nil {
+			return *o, err
+		}
 	}
 	if post := received - o.LedgerMinor; post > 0 {
 		s.ledgerLocked(o, "sale", post, actor, now)
@@ -736,6 +1392,8 @@ func (s *PayService) confirmLocked(o *PayOrder, actor string, received int64, no
 	o.ConfirmedAt = &t
 	e := end
 	o.EndsAt = &e
+	s.enqueueNotificationLocked(o, "active_customer", s.resolveCustomerChatID(o.AccountKey),
+		fmt.Sprintf("Payment confirmed for order %s. Access extended until %s.", o.Code, end.UTC().Format("2006-01-02")), now)
 	s.auditLocked(actor, "confirm", o.ID, fmt.Sprintf("%s received %s days %d", o.Code, PayFormat(o.Way, received), days))
 	s.notify("active", *o)
 	return *o, nil
@@ -778,31 +1436,74 @@ func (s *PayService) ConfirmPartial(id, actor string, receivedMinor int64, credi
 	if receivedMinor <= 0 || receivedMinor >= o.TotalMinor {
 		return *o, ErrPayBadAmount
 	}
-	if receivedMinor > o.LedgerMinor {
-		s.ledgerLocked(o, "partial", receivedMinor-o.LedgerMinor, actor, now)
-	}
-	o.ReceivedMinor = receivedMinor
-	o.ShortfallMinor = o.TotalMinor - receivedMinor
+	prevOrder := *o
+	prevLedgerLen := len(s.st.Ledger)
+	prevAuditLen := len(s.st.Audit)
+	prevNotifLen := len(s.st.Notifications)
 	if creditDays {
 		days := int(int64(o.Days) * receivedMinor / o.TotalMinor)
 		if days < 1 {
 			return *o, ErrPayBadAmount
 		}
-		end, err := s.ent.ExtendAccount(o.AccountKey, days, now)
-		if err != nil {
-			return *o, err
+		var end time.Time
+		var err error
+		if durable, ok := s.ent.(PayDurableEntitler); ok {
+			var rec GrantReceipt
+			var derr error
+			if o.Devices > 0 {
+				rec, _, derr = durable.ApplyPlanGrantForOrderWithDuration(o.ID, o.AccountKey, o.Devices, bpPlanCodeForDevices(o.Devices), days, now)
+			} else {
+				rec, _, derr = durable.ApplyDayGrantForOrder(o.ID, o.AccountKey, days, now)
+			}
+			if derr != nil {
+				return *o, derr
+			}
+			end = rec.ExpiresAt
+			if rec.Days > 0 {
+				days = rec.Days
+			}
+		} else {
+			end, err = s.ent.ExtendAccount(o.AccountKey, days, now)
+			if err != nil {
+				return *o, err
+			}
 		}
+		if receivedMinor > o.LedgerMinor {
+			s.ledgerLocked(o, "partial", receivedMinor-o.LedgerMinor, actor, now)
+		}
+		o.ReceivedMinor = receivedMinor
+		o.ShortfallMinor = o.TotalMinor - receivedMinor
 		o.Status, o.CreditedDays, o.ConfirmedBy = PayActive, days, actor
 		t, e := now, end
 		o.ConfirmedAt, o.EndsAt = &t, &e
+		s.enqueueNotificationLocked(o, "active_customer", s.resolveCustomerChatID(o.AccountKey),
+			fmt.Sprintf("Partial payment credited for order %s (%d days). Access extended until %s.", o.Code, days, end.UTC().Format("2006-01-02")), now)
 		s.auditLocked(actor, "confirm-partial-credit", o.ID, fmt.Sprintf("%s received %s days %d", o.Code, PayFormat(o.Way, receivedMinor), days))
+		if err := s.save(); err != nil {
+			*o = prevOrder
+			s.st.Ledger = s.st.Ledger[:prevLedgerLen]
+			s.st.Audit = s.st.Audit[:prevAuditLen]
+			s.st.Notifications = s.st.Notifications[:prevNotifLen]
+			return *o, err
+		}
 		s.notify("active", *o)
-	} else {
-		o.Status = PayPartial
-		s.auditLocked(actor, "confirm-partial", o.ID, fmt.Sprintf("%s received %s short %s", o.Code, PayFormat(o.Way, receivedMinor), PayFormat(o.Way, o.ShortfallMinor)))
-		s.notify("partial", *o)
+		return *o, nil
 	}
-	return *o, s.save()
+	if receivedMinor > o.LedgerMinor {
+		s.ledgerLocked(o, "partial", receivedMinor-o.LedgerMinor, actor, now)
+	}
+	o.ReceivedMinor = receivedMinor
+	o.ShortfallMinor = o.TotalMinor - receivedMinor
+	o.Status = PayPartial
+	s.auditLocked(actor, "confirm-partial", o.ID, fmt.Sprintf("%s received %s short %s", o.Code, PayFormat(o.Way, receivedMinor), PayFormat(o.Way, o.ShortfallMinor)))
+	if err := s.save(); err != nil {
+		*o = prevOrder
+		s.st.Ledger = s.st.Ledger[:prevLedgerLen]
+		s.st.Audit = s.st.Audit[:prevAuditLen]
+		return *o, err
+	}
+	s.notify("partial", *o)
+	return *o, nil
 }
 
 func (s *PayService) Reject(id, actor, reason string) (PayOrder, error) {
@@ -823,12 +1524,81 @@ func (s *PayService) Reject(id, actor, reason string) (PayOrder, error) {
 	if o.TxHash != "" && s.st.HashOwner[o.TxHash] == o.ID {
 		delete(s.st.HashOwner, o.TxHash) // released so the customer can send the right proof
 	}
+	s.enqueueNotificationLocked(o, "rejected_customer", s.resolveCustomerChatID(o.AccountKey),
+		fmt.Sprintf("Payment order %s was rejected: %s", o.Code, reason), s.now())
 	s.auditLocked(actor, "reject", o.ID, reason)
 	s.notify("rejected", *o)
 	return *o, s.save()
 }
 
-// Refund: money goes back the same way the customer paid (done outside, in Bybit or the bank).
+// RefundReview records an owner-reviewed external refund decision (e.g. for a
+// device-tier plan grant where automatic entitlement clawback is unsafe).
+// Requires explicit external confirmation (externalConfirmed=true) and a
+// non-empty external reference and reason before marking the order PayRefunded.
+func (s *PayService) RefundReview(id, actor, reason, externalRef, decision string, externalConfirmed bool) (PayOrder, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reason = strings.TrimSpace(reason)
+	externalRef = strings.TrimSpace(externalRef)
+	if reason == "" {
+		return PayOrder{}, ErrPayNeedReason
+	}
+	o, ok := s.st.Orders[id]
+	if !ok {
+		return PayOrder{}, ErrPayNotFound
+	}
+	if o.Status == PayRefunded {
+		return *o, nil
+	}
+	if o.Status != PayActive && o.Status != PayPartial {
+		return *o, ErrPayBadState
+	}
+	now := s.now()
+	prev := *o
+	prevLedgerLen := len(s.st.Ledger)
+	prevAuditLen := len(s.st.Audit)
+	prevNotifLen := len(s.st.Notifications)
+	if !externalConfirmed {
+		o.RefundStatus = "review_required"
+		o.RefundRef = externalRef
+		o.RejectReason = reason
+		s.auditLocked(actor, "refund-review", o.ID, reason)
+		if err := s.save(); err != nil {
+			*o = prev
+			s.st.Audit = s.st.Audit[:prevAuditLen]
+			return *o, err
+		}
+		return *o, nil
+	}
+	if externalRef == "" {
+		return *o, errors.New("external refund reference required")
+	}
+	if decision != "preserve_entitlement" {
+		return *o, errors.New("unsupported refund decision")
+	}
+	if o.LedgerMinor > 0 {
+		s.ledgerLocked(o, "refund", -o.LedgerMinor, actor, now)
+	}
+	o.Status = PayRefunded
+	o.RefundStatus = "refunded"
+	o.RefundRef = externalRef
+	o.RefundDecision = decision
+	o.RejectReason = reason
+	s.enqueueNotificationLocked(o, "refunded_customer", s.resolveCustomerChatID(o.AccountKey),
+		fmt.Sprintf("Your NEVERDARK payment %s has been refunded (ref: %s).", o.Code, externalRef), now)
+	s.auditLocked(actor, "refund-reviewed", o.ID, fmt.Sprintf("ref=%s decision=%s reason=%s", externalRef, decision, reason))
+	if err := s.save(); err != nil {
+		*o = prev
+		s.st.Ledger = s.st.Ledger[:prevLedgerLen]
+		s.st.Audit = s.st.Audit[:prevAuditLen]
+		s.st.Notifications = s.st.Notifications[:prevNotifLen]
+		return *o, err
+	}
+	return *o, nil
+}
+// Idempotent when called repeatedly; uses ApplyRefundForOrder when available so
+// unrelated paid time is preserved and later plan/tier changes fail closed with
+// ErrRefundNeedsManual.
 func (s *PayService) Refund(id, actor, reason string) (PayOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -840,12 +1610,21 @@ func (s *PayService) Refund(id, actor, reason string) (PayOrder, error) {
 	if !ok {
 		return PayOrder{}, ErrPayNotFound
 	}
+	if o.Status == PayRefunded {
+		return *o, nil
+	}
 	if o.Status != PayActive && o.Status != PayPartial {
 		return *o, ErrPayBadState
 	}
 	if o.CreditedDays > 0 {
-		if err := s.ent.ReduceAccount(o.AccountKey, o.CreditedDays, now); err != nil {
-			return *o, err
+		if durable, ok := s.ent.(PayDurableEntitler); ok {
+			if _, _, err := durable.ApplyRefundForOrder(o.ID, o.AccountKey, actor, reason, now); err != nil {
+				return *o, err
+			}
+		} else {
+			if err := s.ent.ReduceAccount(o.AccountKey, o.CreditedDays, now); err != nil {
+				return *o, err
+			}
 		}
 	}
 	if o.LedgerMinor > 0 {
@@ -853,6 +1632,8 @@ func (s *PayService) Refund(id, actor, reason string) (PayOrder, error) {
 		s.ledgerLocked(o, "refund", -back, actor, now)
 	}
 	o.Status, o.RejectReason = PayRefunded, reason
+	s.enqueueNotificationLocked(o, "refunded_customer", s.resolveCustomerChatID(o.AccountKey),
+		fmt.Sprintf("Your NEVERDARK payment %s has been refunded.", o.Code), now)
 	s.auditLocked(actor, "refund", o.ID, reason)
 	return *o, s.save()
 }
@@ -1056,26 +1837,27 @@ func (s *PayService) UpdateSettings(actor string, fn func(*PaySettings)) error {
 		return ErrPayBadSettings
 	}
 	for plan, m := range c.Prices {
-		// Device-tier plans are priced per currency (RUB/USD/NGN/USDT); the legacy
-		// duration plans are priced per payment way (usdt/sbp/ngn).
-		_, isDevicePlan := landingPricePlan(plan)
-		if !isDevicePlan {
-			if _, ok := payPlanDays[plan]; !ok {
+		if _, ok := payPlanDays[plan]; !ok {
+			return ErrPayBadSettings
+		}
+		for way, v := range m {
+			if _, ok := payWays[way]; !ok || v < 0 {
 				return ErrPayBadSettings
 			}
 		}
-		for key, v := range m {
-			if v < 0 {
+	}
+	for dev, byPlan := range c.TierPrices {
+		if !validPayTierDevices(dev) {
+			return ErrPayBadSettings
+		}
+		for plan, byWay := range byPlan {
+			if _, ok := payPlanDays[plan]; !ok {
 				return ErrPayBadSettings
 			}
-			if isDevicePlan {
-				if _, ok := landingCurrency(key); !ok {
+			for way, v := range byWay {
+				if _, ok := payWays[way]; !ok || v <= 0 {
 					return ErrPayBadSettings
 				}
-				continue
-			}
-			if _, ok := payWays[key]; !ok {
-				return ErrPayBadSettings
 			}
 		}
 	}
@@ -1091,12 +1873,28 @@ func (s *PayService) UpdateSettings(actor string, fn func(*PaySettings)) error {
 			}
 		}
 	}
+	prevNorm := s.st.Settings
+	prevNorm.Version = 0
+	nextNorm := c
+	nextNorm.Version = 0
+	prevCanon, _ := json.Marshal(prevNorm)
+	nextCanon, _ := json.Marshal(nextNorm)
+	if string(prevCanon) == string(nextCanon) {
+		return nil
+	}
+	prevSettings := s.st.Settings
+	prevAuditLen := len(s.st.Audit)
 	c.Version = s.st.Settings.Version + 1
 	s.st.Settings = c
 	s.st.fix()
 	after, _ := json.Marshal(c)
 	s.auditLocked(actor, "settings", "settings", fmt.Sprintf("before=%s after=%s", before, after))
-	return s.save()
+	if err := s.save(); err != nil {
+		s.st.Settings = prevSettings
+		s.st.Audit = s.st.Audit[:prevAuditLen]
+		return err
+	}
+	return nil
 }
 
 // ---------- views ----------
@@ -1105,6 +1903,7 @@ type PayOrderView struct {
 	ID              string            `json:"id"`
 	Code            string            `json:"code"`
 	Plan            string            `json:"plan"`
+	Devices         int               `json:"devices,omitempty"`
 	Way             string            `json:"way"`
 	Network         string            `json:"network,omitempty"`
 	Currency        string            `json:"currency"`
@@ -1125,7 +1924,7 @@ func (s *PayService) View(o PayOrder) PayOrderView {
 	defer s.mu.Unlock()
 	now := s.now()
 	v := PayOrderView{
-		ID: o.ID, Code: o.Code, Plan: o.Plan, Way: o.Way, Network: o.Network, Currency: o.Currency,
+		ID: o.ID, Code: o.Code, Plan: o.Plan, Devices: o.Devices, Way: o.Way, Network: o.Network, Currency: o.Currency,
 		Status: o.Status, Amount: PayFormat(o.Way, o.TotalMinor), AmountMinor: o.TotalMinor,
 		ExpiresAt: o.ExpiresAt, RejectReason: o.RejectReason, EndsAt: o.EndsAt, Notice: payNotice,
 		CanExtend: o.Status == PayCreated && !o.Extended && now.Before(o.ExpiresAt) && !now.Add(15*time.Minute).Before(o.ExpiresAt),
@@ -1156,4 +1955,187 @@ func PayWhatToLook(o PayOrder) string {
 	default:
 		return fmt.Sprintf("Bank alert > NGN %s, narration %s, inside the window.", amt, o.Code)
 	}
+}
+
+// ErrPayMirrorConflict is returned when an existing PayService order or sale
+// ledger entry contradicts the authoritative Blueprint order or GrantReceipt.
+var ErrPayMirrorConflict = errors.New("payment mirror integrity conflict")
+
+func validateMirrorOrderWithReceipt(o *bpOrder, receipt GrantReceipt) error {
+	wantPlan := bpPlanCodeForDevices(o.Devices)
+	if receipt.OrderID != o.ID ||
+		receipt.AccountKey != o.AccountRef ||
+		receipt.PlanCode != wantPlan ||
+		receipt.DeviceLimit != o.Devices ||
+		receipt.ExpiresAt.IsZero() ||
+		receipt.GrantedAt.IsZero() {
+		return fmt.Errorf("%w: blueprint order %s contradicts grant receipt", ErrPayMirrorConflict, o.ID)
+	}
+	return nil
+}
+
+func validateMirrorPayOrder(existing *PayOrder, o *bpOrder, receipt GrantReceipt, wantWay string) error {
+	if existing == nil ||
+		existing.ID != receipt.OrderID ||
+		existing.AccountKey != receipt.AccountKey ||
+		existing.Plan != receipt.PlanCode ||
+		existing.Days != o.PeriodDays ||
+		existing.Way != wantWay ||
+		existing.Currency != o.Currency ||
+		existing.TotalMinor != o.AmountMinor {
+		return fmt.Errorf("%w: order %s metadata mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	if existing.TxHash != o.TxID {
+		return fmt.Errorf("%w: order %s tx mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	if existing.EndsAt == nil || !existing.EndsAt.Equal(receipt.ExpiresAt) {
+		return fmt.Errorf("%w: order %s expiry mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	if existing.ConfirmedAt != nil && !existing.ConfirmedAt.Equal(receipt.GrantedAt) {
+		return fmt.Errorf("%w: order %s grant timestamp mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	return nil
+}
+
+func validateSaleLedgerRow(row PayLedgerRow, o *bpOrder, receipt GrantReceipt, wantWay string) error {
+	if row.OrderID != o.ID ||
+		row.Kind != "sale" ||
+		row.Code != o.Code ||
+		row.Way != wantWay ||
+		row.Currency != o.Currency ||
+		row.ReceivedMinor != o.AmountMinor ||
+		row.AccountLast4 != payLast4(receipt.AccountKey) {
+		return fmt.Errorf("%w: order %s sale ledger row mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	if o.TxID != "" && row.Reference != o.TxID {
+		return fmt.Errorf("%w: order %s sale ledger tx mismatch", ErrPayMirrorConflict, o.ID)
+	}
+	return nil
+}
+
+// RecordBlueprintSale records a verified, owner-confirmed blueprint order in
+// PayService (mirrored order + single sale ledger row) without re-extending
+// the store expiry (already applied by ApplyPlanGrantForOrder).
+//
+// Validates both the mirrored PayOrder and the sale ledger row against the
+// authoritative Blueprint order and durable GrantReceipt across all states:
+//   - A: active PayOrder + 1 matching sale row -> idempotent nil
+//   - B: active PayOrder + 1 contradictory sale row -> ErrPayMirrorConflict
+//   - C: active PayOrder + 0 sale rows -> validate order, append missing row
+//   - D: non-active PayOrder + 1 sale row (or 0 rows) -> ErrPayMirrorConflict
+//   - E: missing PayOrder + 1 sale row -> validate row, reconstruct order if valid
+//   - F: >1 sale rows -> ErrPayMirrorConflict
+//
+// Rolls back all in-memory mutations if s.save() fails.
+func (s *PayService) RecordBlueprintSale(o *bpOrder, receipt GrantReceipt, actor string) error {
+	if o == nil {
+		return errors.New("order required")
+	}
+	if err := validateMirrorOrderWithReceipt(o, receipt); err != nil {
+		return err
+	}
+	wantWay := bpWayForCurrency(o.Currency)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.st.Orders == nil {
+		s.st.Orders = make(map[string]*PayOrder)
+	}
+	if s.st.HashOwner == nil {
+		s.st.HashOwner = make(map[string]string)
+	}
+
+	var saleRows []PayLedgerRow
+	for _, row := range s.st.Ledger {
+		if row.OrderID == o.ID && row.Kind == "sale" {
+			saleRows = append(saleRows, row)
+		}
+	}
+	// Case F: duplicate sale ledger rows always fail closed.
+	if len(saleRows) > 1 {
+		return fmt.Errorf("%w: order %s has %d sale ledger rows", ErrPayMirrorConflict, o.ID, len(saleRows))
+	}
+	hasSaleRow := len(saleRows) == 1
+
+	existing, hasOrder := s.st.Orders[o.ID]
+	if hasOrder && existing != nil {
+		// Case D: never overwrite a non-active order (with or without a sale row).
+		if existing.Status != PayActive {
+			return fmt.Errorf("%w: order %s exists with non-active status %s", ErrPayMirrorConflict, o.ID, existing.Status)
+		}
+		if err := validateMirrorPayOrder(existing, o, receipt, wantWay); err != nil {
+			return err
+		}
+		if hasSaleRow {
+			// Case B: contradictory sale row fails closed.
+			if err := validateSaleLedgerRow(saleRows[0], o, receipt, wantWay); err != nil {
+				return err
+			}
+			// Case A: active order + 1 matching sale row -> idempotent success.
+			return nil
+		}
+		// Case C: active matching PayOrder + 0 sale rows -> append missing row below.
+	} else if hasSaleRow {
+		// Case E: no PayOrder + 1 sale row -> validate before reconstructing order.
+		if err := validateSaleLedgerRow(saleRows[0], o, receipt, wantWay); err != nil {
+			return err
+		}
+	}
+
+	// Snapshot in-memory state so a save failure leaves memory consistent with disk.
+	var prevOrderCopy PayOrder
+	if hasOrder && existing != nil {
+		prevOrderCopy = *existing
+	}
+	prevLedgerLen := len(s.st.Ledger)
+	prevAuditLen := len(s.st.Audit)
+	prevHashOwner, hadHashOwner := "", false
+	if o.TxID != "" {
+		prevHashOwner, hadHashOwner = s.st.HashOwner[o.TxID]
+		if hadHashOwner && prevHashOwner != o.ID {
+			return ErrPayHashUsed
+		}
+		s.st.HashOwner[o.TxID] = o.ID
+	}
+
+	t := receipt.GrantedAt
+	e := receipt.ExpiresAt
+	po := existing
+	if !hasOrder || po == nil {
+		po = &PayOrder{
+			ID: receipt.OrderID, Code: o.Code, AccountKey: receipt.AccountKey,
+			Plan: receipt.PlanCode, Days: o.PeriodDays,
+			Way: wantWay, Network: o.Method, Currency: o.Currency,
+			BaseMinor: o.AmountMinor, TotalMinor: o.AmountMinor,
+			ReceivedMinor: o.AmountMinor, CreditedDays: o.PeriodDays,
+			Status: PayActive, CreatedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt,
+			ConfirmedBy: actor, ConfirmedAt: &t, EndsAt: &e,
+			TxHash: o.TxID, ClaimNote: "blueprint order " + o.Code,
+		}
+		s.st.Orders[o.ID] = po
+	}
+	if !hasSaleRow {
+		s.ledgerLocked(po, "sale", o.AmountMinor, actor, receipt.GrantedAt)
+	}
+	s.auditLocked(actor, "confirm", o.ID, fmt.Sprintf("%s %s %s blueprint-grant", o.Code, po.Plan, po.Currency))
+
+	if err := s.save(); err != nil {
+		if hasOrder && existing != nil {
+			*existing = prevOrderCopy
+			s.st.Orders[o.ID] = existing
+		} else {
+			delete(s.st.Orders, o.ID)
+		}
+		s.st.Ledger = s.st.Ledger[:prevLedgerLen]
+		s.st.Audit = s.st.Audit[:prevAuditLen]
+		if o.TxID != "" {
+			if hadHashOwner {
+				s.st.HashOwner[o.TxID] = prevHashOwner
+			} else {
+				delete(s.st.HashOwner, o.TxID)
+			}
+		}
+		return err
+	}
+	return nil
 }
