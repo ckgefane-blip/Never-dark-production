@@ -49,7 +49,12 @@ const adminDashboardHTML = `<!doctype html>
   .btn.sec{background:var(--card2);color:var(--text);border:1px solid var(--border)}
   .btn.bad{background:rgba(248,113,113,.15);color:var(--bad);border:1px solid rgba(248,113,113,.38)}
   .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin-bottom:16px}
-  .kpi{background:linear-gradient(180deg,#0f1e24,#0a1519);border:1px solid var(--border);border-radius:14px;padding:15px 16px;position:relative;overflow:hidden}
+  .kpi{background:linear-gradient(180deg,#0f1e24,#0a1519);border:1px solid var(--border);border-radius:14px;padding:15px 16px;position:relative;overflow:hidden;cursor:pointer;text-align:left;width:100%;font-family:inherit;transition:border-color .16s,transform .16s,box-shadow .16s}
+  .kpi:hover,.kpi:focus-visible{border-color:rgba(79,216,235,.55);transform:translateY(-2px);box-shadow:0 8px 24px rgba(79,216,235,.12);outline:none}
+  .kpi:active{transform:translateY(0)}
+  .globe-wrap{position:relative;width:100%;height:210px;display:flex;align-items:center;justify-content:center;border-radius:10px;background:radial-gradient(circle at 50% 50%,rgba(79,216,235,.10),transparent 68%);overflow:hidden}
+  .globe-tip{position:absolute;pointer-events:none;background:rgba(6,13,16,.92);border:1px solid rgba(79,216,235,.45);color:var(--text);font-size:11.5px;padding:4px 8px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-130%);z-index:5}
+  .globe-hint{position:absolute;bottom:6px;right:10px;font-size:10.5px;color:var(--muted);pointer-events:none}
   .kpi-val{font-size:26px;font-weight:800;color:var(--text);letter-spacing:-.02em}
   .kpi-lbl{font-size:12px;color:var(--muted);margin-top:3px;display:flex;justify-content:space-between}
   .kpi-up{color:var(--ok);font-weight:600}
@@ -129,10 +134,10 @@ const adminDashboardHTML = `<!doctype html>
 
     <section id="view-dashboard" class="pane">
       <div class="kpis">
-        <div class="kpi"><div class="kpi-val" id="kUsers">—</div><div class="kpi-lbl"><span>Total Users</span><span class="kpi-up" id="kActive">0 active</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q35,20 70,22 T140,12 T200,4" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kClaims">—</div><div class="kpi-lbl"><span>Pending Claims</span><span class="kpi-up">10s auto-poll</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,26 Q40,12 90,18 T150,8 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kNodes">—</div><div class="kpi-lbl"><span>Exit Nodes</span><span class="kpi-up">VLESS / Reality</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,18 Q50,16 100,14 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
-        <div class="kpi"><div class="kpi-val" id="kRev">—</div><div class="kpi-lbl"><span>Confirmed Revenue</span><span class="kpi-up" id="kRevSub">Manual Ledger</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q45,25 95,18 T160,11 T200,3" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></div>
+        <button type="button" class="kpi" onclick="go('customers')" title="Open Customers"><div class="kpi-val" id="kUsers">—</div><div class="kpi-lbl"><span>Total Users</span><span class="kpi-up" id="kActive">0 active</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q35,20 70,22 T140,12 T200,4" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></button>
+        <button type="button" class="kpi" onclick="go('payments')" title="Review Pending Claims"><div class="kpi-val" id="kClaims">—</div><div class="kpi-lbl"><span>Pending Claims</span><span class="kpi-up">10s auto-poll →</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,26 Q40,12 90,18 T150,8 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></button>
+        <button type="button" class="kpi" onclick="go('nodes')" title="Open Exit Nodes"><div class="kpi-val" id="kNodes">—</div><div class="kpi-lbl"><span>Exit Nodes</span><span class="kpi-up">VLESS / Reality →</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,18 Q50,16 100,14 T200,10" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></button>
+        <button type="button" class="kpi" onclick="go('orders')" title="Open Order History &amp; Revenue"><div class="kpi-val" id="kRev">—</div><div class="kpi-lbl"><span>Confirmed Revenue</span><span class="kpi-up" id="kRevSub">Manual Ledger →</span></div><svg viewBox="0 0 200 32" width="100%" height="28"><path d="M0,28 Q45,25 95,18 T160,11 T200,3" fill="none" stroke="#4fd8eb" stroke-width="2"/></svg></button>
       </div>
 
       <div class="mid-grid">
@@ -147,19 +152,12 @@ const adminDashboardHTML = `<!doctype html>
         </div>
 
         <div class="card">
-          <div class="card-h"><span>Global Connection Map</span><span class="badge b-mut" id="mapBadge">0 Nodes</span></div>
-          <svg viewBox="0 0 500 220" width="100%" height="185" style="background:radial-gradient(circle at 55% 45%,rgba(79,216,235,.10),transparent 70%);border-radius:10px">
-            <g fill="#231e17" stroke="#342b1e" stroke-width="1">
-              <path d="M60,55 L135,45 L155,85 L120,115 L75,105 Z"/>
-              <path d="M125,125 L165,135 L155,195 L125,190 Z"/>
-              <path d="M225,50 L295,45 L305,85 L235,90 Z"/>
-              <path d="M235,100 L295,100 L305,165 L250,175 L230,135 Z"/>
-              <path d="M305,55 L425,50 L440,120 L345,130 L310,95 Z"/>
-              <path d="M385,155 L440,155 L445,190 L390,190 Z"/>
-            </g>
-            <g id="mapArcs" fill="none" stroke="#4fd8eb" stroke-opacity=".55" stroke-width="1.3"></g>
-            <g id="mapNodes" fill="#f5d98e"></g>
-          </svg>
+          <div class="card-h"><span>Global Connection Map</span><button type="button" class="badge b-mut" id="mapBadge" onclick="go('nodes')" style="cursor:pointer;border:0">0 Nodes</button></div>
+          <div class="globe-wrap" id="globeWrap">
+            <canvas id="globeCanvas" width="380" height="210" style="width:100%;height:100%;cursor:grab;touch-action:none"></canvas>
+            <div id="globeTip" class="globe-tip hide"></div>
+            <div class="globe-hint">Drag to rotate</div>
+          </div>
         </div>
       </div>
 
@@ -229,24 +227,228 @@ function renderChart(series){
     + '<text x="585" y="176" text-anchor="end" fill="#7f9aa2" font-size="10">'+slice[slice.length-1].date+'</text>';
 }
 
-function renderMap(nodes){
-  const coords = { DE:[265,68], NL:[256,64], GB:[242,63], FR:[250,74], CH:[262,74], SE:[275,52], US:[112,78], CA:[115,58], BR:[148,155], NG:[255,124], AE:[315,104], RU:[335,55], SG:[388,126], JP:[424,80], AU:[415,172] };
-  const list = nodes || [];
-  const mb = document.getElementById('mapBadge');
-  mb.textContent = list.length ? (list.length + ' Live') : '0 Nodes';
-  mb.className = 'badge ' + (list.length ? 'b-ok' : 'b-mut');
-  const gN = document.getElementById('mapNodes');
-  const gA = document.getElementById('mapArcs');
-  gN.innerHTML = ''; gA.innerHTML = '';
-  list.forEach((n, idx) => {
-    const pt = coords[(n.countryCode||'').toUpperCase()] || [265 + (idx*18)%60, 75];
-    gN.innerHTML += '<circle cx="'+pt[0]+'" cy="'+pt[1]+'" r="4.5"><title>'+(n.countryName||n.countryCode)+' ('+n.city+')</title></circle>';
-    if(idx > 0){
-      const p0 = coords[(list[0].countryCode||'').toUpperCase()] || [265,68];
-      gA.innerHTML += '<path d="M'+p0[0]+','+p0[1]+' Q'+((p0[0]+pt[0])/2)+','+(Math.min(p0[1],pt[1])-20)+' '+pt[0]+','+pt[1]+'"/>';
+const globeLatLon = {
+  DE:[51.1,10.4], NL:[52.1,5.3], GB:[54.5,-2.5], UK:[54.5,-2.5], FR:[46.6,2.2],
+  CH:[46.8,8.2], SE:[60.1,18.6], NO:[60.5,8.5], FI:[61.9,25.7], PL:[52.0,19.1],
+  US:[39.8,-98.6], CA:[56.1,-106.3], BR:[-14.2,-51.9], MX:[23.6,-102.5],
+  NG:[9.1,8.7], ZA:[-30.6,22.9], AE:[24.5,54.4], TR:[38.9,35.2],
+  RU:[55.8,37.6], IN:[20.6,78.9], SG:[1.35,103.8], HK:[22.3,114.2],
+  JP:[36.2,138.3], KR:[35.9,127.8], AU:[-25.3,133.8]
+};
+const globeLands = [
+  // North America
+  [[70,-162],[72,-125],[68,-90],[58,-64],[45,-62],[38,-75],[25,-81],[29,-95],[19,-96],[9,-79],[15,-87],[22,-105],[32,-117],[49,-125],[60,-140],[66,-168]],
+  // Greenland
+  [[82,-35],[78,-18],[65,-38],[60,-46],[72,-56],[81,-52]],
+  // South America
+  [[10,-75],[5,-52],[-5,-35],[-23,-43],[-35,-54],[-54,-68],[-42,-73],[-18,-71],[-2,-81]],
+  // Europe
+  [[71,28],[68,14],[60,5],[51,2],[43,-9],[36,-6],[43,3],[44,12],[38,16],[41,28],[46,31],[55,28],[60,29]],
+  // UK & Ireland
+  [[58,-5],[57,-2],[51,1],[50,-5],[54,-8]],
+  // Africa
+  [[35,-6],[36,10],[32,32],[12,44],[-2,41],[-18,36],[-34,18],[-20,12],[-4,9],[6,-5],[14,-17],[28,-13]],
+  // Asia
+  [[70,32],[74,78],[72,135],[66,170],[54,140],[42,132],[30,122],[22,114],[10,105],[1,103],[8,98],[22,90],[8,77],[25,66],[27,50],[12,44],[36,36],[46,31]],
+  // Japan
+  [[44,144],[38,141],[33,131],[36,136],[41,140]],
+  // Australia
+  [[-12,131],[-14,143],[-26,153],[-38,148],[-35,118],[-22,114]]
+];
+let globeNodes = [];
+let globeRotLon = -12;
+let globeRotLat = 34;
+let globeDragging = false;
+let globeLastX = 0, globeLastY = 0;
+let globeStarted = false;
+let globePoints = [];
+
+function globeProj(lat, lon, r, cx, cy){
+  const phi = lat * Math.PI / 180;
+  const lam = (lon - globeRotLon) * Math.PI / 180;
+  const p0 = globeRotLat * Math.PI / 180;
+  const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
+  const cosLam = Math.cos(lam), sinLam = Math.sin(lam);
+  const x = cx + r * cosPhi * sinLam;
+  const y = cy - r * (Math.cos(p0) * sinPhi - Math.sin(p0) * cosPhi * cosLam);
+  const z = Math.sin(p0) * sinPhi + Math.cos(p0) * cosPhi * cosLam;
+  return { x, y, z };
+}
+
+function drawGlobe(){
+  const cv = document.getElementById('globeCanvas');
+  if(!cv) return;
+  const rect = cv.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(200, Math.round(rect.width || 380));
+  const h = Math.max(160, Math.round(rect.height || 210));
+  if(cv.width !== w * dpr || cv.height !== h * dpr){ cv.width = w * dpr; cv.height = h * dpr; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const cx = w / 2, cy = h / 2, r = Math.min(w, h) * 0.43;
+
+  // Outer atmosphere glow
+  const glow = ctx.createRadialGradient(cx, cy, r * 0.85, cx, cy, r * 1.18);
+  glow.addColorStop(0, 'rgba(79,216,235,0.22)');
+  glow.addColorStop(1, 'rgba(79,216,235,0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath(); ctx.arc(cx, cy, r * 1.18, 0, Math.PI * 2); ctx.fill();
+
+  // Ocean sphere
+  const ocean = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+  ocean.addColorStop(0, '#0f2a33');
+  ocean.addColorStop(0.65, '#09181e');
+  ocean.addColorStop(1, '#040a0d');
+  ctx.fillStyle = ocean;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
+
+  // Graticule lines
+  ctx.strokeStyle = 'rgba(79,216,235,0.11)';
+  ctx.lineWidth = 0.7;
+  for(let lat = -60; lat <= 60; lat += 30){
+    ctx.beginPath();
+    let started = false;
+    for(let lon = -180; lon <= 180; lon += 6){
+      const p = globeProj(lat, lon, r, cx, cy);
+      if(p.z > 0){ if(!started){ ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y); }
+      else started = false;
+    }
+    ctx.stroke();
+  }
+  for(let lon = -180; lon < 180; lon += 30){
+    ctx.beginPath();
+    let started = false;
+    for(let lat = -90; lat <= 90; lat += 6){
+      const p = globeProj(lat, lon, r, cx, cy);
+      if(p.z > 0){ if(!started){ ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y); }
+      else started = false;
+    }
+    ctx.stroke();
+  }
+
+  // Continents
+  ctx.fillStyle = 'rgba(20,56,66,0.92)';
+  ctx.strokeStyle = 'rgba(79,216,235,0.42)';
+  ctx.lineWidth = 0.85;
+  globeLands.forEach(poly => {
+    let anyFront = false;
+    ctx.beginPath();
+    let first = true;
+    poly.forEach(([lat, lon]) => {
+      const p = globeProj(lat, lon, r, cx, cy);
+      if(p.z > -0.1) anyFront = true;
+      if(first){ ctx.moveTo(p.x, p.y); first = false; } else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+    if(anyFront){ ctx.fill(); ctx.stroke(); }
+  });
+
+  // Great-circle arcs between live nodes
+  const projected = globeNodes.map((n, idx) => {
+    const ll = globeLatLon[(n.countryCode || '').toUpperCase()] || [48 + (idx * 6) % 20, 8 + (idx * 14) % 40];
+    return { n, lat: ll[0], lon: ll[1], p: globeProj(ll[0], ll[1], r, cx, cy) };
+  });
+  if(projected.length > 1){
+    const a = projected[0];
+    ctx.strokeStyle = 'rgba(79,216,235,0.75)';
+    ctx.lineWidth = 1.4;
+    for(let i = 1; i < projected.length; i++){
+      const b = projected[i];
+      ctx.beginPath();
+      let started = false;
+      for(let t = 0; t <= 24; t++){
+        const f = t / 24;
+        const lat = a.lat + (b.lat - a.lat) * f;
+        const lon = a.lon + (b.lon - a.lon) * f;
+        const lift = 1 + 0.14 * Math.sin(f * Math.PI);
+        const pt = globeProj(lat, lon, r * lift, cx, cy);
+        if(pt.z > -0.05){ if(!started){ ctx.moveTo(pt.x, pt.y); started = true; } else ctx.lineTo(pt.x, pt.y); }
+        else started = false;
+      }
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+
+  // Sphere rim highlight
+  ctx.strokeStyle = 'rgba(79,216,235,0.38)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.stroke();
+
+  // Live node markers
+  const pulse = 0.5 + 0.5 * Math.sin(Date.now() / 360);
+  globePoints = [];
+  projected.forEach(({ n, p }) => {
+    const front = p.z > 0;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, front ? (5.5 + pulse * 4) : 3, 0, Math.PI * 2);
+    ctx.fillStyle = front ? 'rgba(79,216,235,' + (0.28 - pulse * 0.14).toFixed(2) + ')' : 'rgba(79,216,235,0.08)';
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, front ? 3.8 : 2.2, 0, Math.PI * 2);
+    ctx.fillStyle = front ? '#8ae8f5' : 'rgba(138,232,245,0.32)';
+    ctx.fill();
+    if(front){
+      ctx.strokeStyle = '#052830'; ctx.lineWidth = 1; ctx.stroke();
+      globePoints.push({ x: p.x, y: p.y, label: (n.countryName || n.countryCode || 'Node') + (n.city ? ' · ' + n.city : '') });
     }
   });
 }
+
+function initGlobe(){
+  if(globeStarted) return;
+  const cv = document.getElementById('globeCanvas');
+  const tip = document.getElementById('globeTip');
+  if(!cv) return;
+  globeStarted = true;
+  cv.addEventListener('pointerdown', e => {
+    globeDragging = true; globeLastX = e.clientX; globeLastY = e.clientY;
+    cv.style.cursor = 'grabbing'; cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', e => {
+    if(globeDragging){
+      globeRotLon -= (e.clientX - globeLastX) * 0.45;
+      globeRotLat = Math.max(-75, Math.min(75, globeRotLat + (e.clientY - globeLastY) * 0.35));
+      globeLastX = e.clientX; globeLastY = e.clientY;
+      if(tip) tip.classList.add('hide');
+      return;
+    }
+    if(tip){
+      const rect = cv.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      const hit = globePoints.find(pt => Math.hypot(pt.x - mx, pt.y - my) < 12);
+      if(hit){ tip.textContent = hit.label; tip.style.left = hit.x + 'px'; tip.style.top = hit.y + 'px'; tip.classList.remove('hide'); }
+      else tip.classList.add('hide');
+    }
+  });
+  const endDrag = () => { globeDragging = false; cv.style.cursor = 'grab'; };
+  cv.addEventListener('pointerup', endDrag);
+  cv.addEventListener('pointercancel', endDrag);
+  cv.addEventListener('pointerleave', () => { endDrag(); if(tip) tip.classList.add('hide'); });
+
+  const tick = () => {
+    if(!globeDragging) globeRotLon += 0.14;
+    drawGlobe();
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function renderMap(nodes){
+  globeNodes = nodes || [];
+  const mb = document.getElementById('mapBadge');
+  mb.textContent = globeNodes.length ? (globeNodes.length + ' Live') : '0 Nodes';
+  mb.className = 'badge ' + (globeNodes.length ? 'b-ok' : 'b-mut');
+  initGlobe();
+  drawGlobe();
+}
+initGlobe();
 
 function api(path, opts={}){
   const hdrs = { 'X-Admin-Secret': secret, 'Content-Type': 'application/json', ...(opts.headers||{}) };
