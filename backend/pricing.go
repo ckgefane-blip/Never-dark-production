@@ -45,7 +45,7 @@ type priceCurrency struct {
 var landingCurrencies = []priceCurrency{
 	{Code: "RUB", Label: "RUB", Suffix: " RUB", Decimals: 2, Method: "sbp", MethodLabel: "SBP"},
 	{Code: "USD", Label: "USD", Symbol: "$", Decimals: 2, MethodLabel: "Card"},
-	{Code: "NGN", Label: "NGN", Symbol: "₦", Group: true, Decimals: 2, Method: "ngn", MethodLabel: "Bank transfer"},
+	{Code: "NGN", Label: "NGN", Symbol: "₦", Group: true, Decimals: 0, Method: "ngn", MethodLabel: "Bank transfer"},
 	{Code: "USDT", Label: "USDT", Suffix: " USDT", Decimals: 6, Method: "usdt", MethodLabel: "Bybit UID"},
 }
 

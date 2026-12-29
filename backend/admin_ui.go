@@ -15,6 +15,7 @@ const adminDashboardHTML = `<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23060d10'/%3E%3Cg transform='translate(12.5 13.3) scale(.75)' fill='none' stroke-linecap='round' stroke-linejoin='round' stroke-width='6'%3E%3Cpath d='M71 23.2A34 34 0 1 1 29 23.2' stroke='%234fd8eb'/%3E%3Cpath d='M38 64V38L62 64V10' stroke='%23e8f3f6'/%3E%3C/g%3E%3C/svg%3E">
 <title>NEVERDARK · Owner Console</title>
 <style>
   :root{
