@@ -591,13 +591,44 @@ button.btn-g{background:transparent}
         <span class="eyebrow" data-i18n="dl_eyebrow">Ready when you are</span>
         <h2 style="margin-top:18px" data-i18n="dl_h2">Take back your connection today</h2>
         <p class="sub" data-i18n="dl_sub">Download the app, create your key, connect. Updates install over your current version and keep your key and plan.</p>
-        <div class="dl">
-          <a class="dl-main" href="#download" data-android-download>
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#053540" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
-            <div><div style="font-size:18px;font-weight:700" data-i18n="dl_btn">Download APK</div><div style="font-size:13px"><span data-i18n="dl_android">For Android</span> · <span data-i18n="dl_full">Universal</span> <span data-apk-version></span> · <span data-apk-size></span></div></div>
-          </a>
-          <div class="dl-soon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7f9aa2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><div><div style="font-size:15px;font-weight:600">iOS</div><div style="font-size:12px;color:var(--mute)" data-i18n="coming_soon">Coming soon</div></div></div>
-          <div class="dl-soon"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#7f9aa2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><div><div style="font-size:15px;font-weight:600">Windows</div><div style="font-size:12px;color:var(--mute)" data-i18n="coming_soon">Coming soon</div></div></div>
+        <div class="apk-tree" aria-label="Choose your Android APK">
+          <div style="font-size:15px;font-weight:700;color:var(--text);margin:18px 0 2px">Choose your Android APK</div>
+          <div style="font-size:12.5px;color:var(--mute);margin-bottom:14px">Match the APK to your device&#8217;s CPU &middot; <span data-apk-version></span></div>
+          <div style="display:flex;justify-content:center">
+            <span style="display:inline-block;background:var(--cy);color:#052830;font-weight:800;font-size:13.5px;padding:7px 22px;border-radius:10px;box-shadow:0 8px 24px -10px rgba(79,216,235,.55)">Android device</span>
+          </div>
+          <div style="width:2px;height:14px;background:var(--cy);margin:0 auto"></div>
+          <div style="width:66.66%;height:2px;background:var(--cy);margin:0 auto"></div>
+          <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:0">
+            <div style="display:flex;flex-direction:column;align-items:center">
+              <div style="width:2px;height:14px;background:var(--cy)"></div>
+              <a href="https://otsi.cc/downloads/neverdark-vpn/neverdark-vpn-arm64-v8a.apk" rel="noopener" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;padding:14px 10px;border-radius:12px;background:#0f2027;border:1px solid var(--line2);text-decoration:none;color:var(--text);text-align:center;transition:border-color .15s,transform .15s" onmouseover="this.style.borderColor='#4fd8eb';this.style.transform='translateY(-2px)'" onmouseout="this.style.borderColor='#1f4a55';this.style.transform='none'">
+                <span style="font-size:15.5px;font-weight:800">ARM64</span>
+                <span style="font-size:12px;color:#b2cad1">arm64-v8a</span>
+                <span style="font-size:11px;color:var(--cy);font-weight:700;margin-top:2px">54.3 MB &middot; Download</span>
+              </a>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center">
+              <div style="width:2px;height:14px;background:var(--cy)"></div>
+              <a href="https://otsi.cc/downloads/neverdark-vpn/neverdark-vpn-armeabi-v7a.apk" rel="noopener" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;padding:14px 10px;border-radius:12px;background:#0f2027;border:1px solid var(--line2);text-decoration:none;color:var(--text);text-align:center;transition:border-color .15s,transform .15s" onmouseover="this.style.borderColor='#4fd8eb';this.style.transform='translateY(-2px)'" onmouseout="this.style.borderColor='#1f4a55';this.style.transform='none'">
+                <span style="font-size:15.5px;font-weight:800">ARM 32-bit</span>
+                <span style="font-size:12px;color:#b2cad1">armeabi-v7a only</span>
+                <span style="font-size:11px;color:var(--cy);font-weight:700;margin-top:2px">50.9 MB &middot; Download</span>
+              </a>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center">
+              <div style="width:2px;height:14px;background:var(--cy)"></div>
+              <a href="https://otsi.cc/downloads/neverdark-vpn/neverdark-vpn-release.apk" data-android-download rel="noopener" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:100%;padding:14px 10px;border-radius:12px;background:#0f2027;border:1px solid rgba(79,216,235,.5);text-decoration:none;color:var(--text);text-align:center;transition:border-color .15s,transform .15s" onmouseover="this.style.borderColor='#4fd8eb';this.style.transform='translateY(-2px)'" onmouseout="this.style.borderColor='rgba(79,216,235,.5)';this.style.transform='none'">
+                <span style="font-size:15.5px;font-weight:800">Universal</span>
+                <span style="font-size:12px;color:#b2cad1">Unsure which to choose?</span>
+                <span style="font-size:11px;color:var(--cy);font-weight:700;margin-top:2px"><span data-apk-size>124.3 MB</span> &middot; Download</span>
+              </a>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+            <div class="dl-soon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#7f9aa2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg><div><div style="font-size:14px;font-weight:600">iOS</div><div style="font-size:11.5px;color:var(--mute)" data-i18n="coming_soon">Coming soon</div></div></div>
+            <div class="dl-soon"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#7f9aa2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg><div><div style="font-size:14px;font-weight:600">Windows</div><div style="font-size:11.5px;color:var(--mute)" data-i18n="coming_soon">Coming soon</div></div></div>
+          </div>
         </div>
         <p class="fine" id="dlUnavailable" hidden></p>
         <p class="note"><span data-i18n="dl_note_pre">Android 7.0 or newer</span><span id="dlNoteSize"></span>. <span data-i18n="dl_note_post">Use Wi-Fi if you can. Only download from this page. On first install, open the file, tap Settings if Android asks, and allow installs from the app that opened it.</span></p>
