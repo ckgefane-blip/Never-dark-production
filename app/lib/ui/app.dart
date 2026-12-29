@@ -277,7 +277,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
   String _egressCountry = '';
   String _egressCountryName = '';
   String _egressCity = '';
-  bool _countryConfirmed = false;
   String _activeRung = 'R1';
   String _activeEngine = 'Xray';
   String _errorCode = '';
@@ -288,7 +287,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
   String? _accountPlanCode;
   bool _killSwitch = false;
   String _survivalMode = 'balanced'; // balanced | reliability | battery
-  String _resilienceSim = 'Wi-Fi';
   bool _autoRecovery = true;
   bool _meteredNetwork = false;
   String _serverConfig = '';
@@ -805,7 +803,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
       _egressCountry = (status['egressCountry'] as String?) ?? '';
       _egressCountryName = (status['egressCountryName'] as String?) ?? '';
       _egressCity = (status['egressCity'] as String?) ?? '';
-      _countryConfirmed = status['countryConfirmed'] == true;
       _lastError = (status['lastError'] as String?) ?? '';
       _nativeLogs = parsedLogs;
       _connected = state == 'CONNECTED' ||
@@ -1043,7 +1040,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
     final nextCfg = _configForCountry(item.code, _backendNodes);
     setState(() {
       _country = item;
-      _countryConfirmed = false;
       _egressIp = '';
       if (!_recent.contains(item.name) && item.code != 'AUTO')
         _recent.insert(0, item.name);
@@ -1125,7 +1121,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
         _connected = false;
         _connecting = false;
         _protected = false;
-        _countryConfirmed = false;
         _egressIp = '';
         _nativeState = 'DISCONNECTED';
       });
@@ -1162,7 +1157,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
     }
     setState(() {
       _connecting = true;
-      _countryConfirmed = false;
       _egressIp = '';
     });
     final prepared = await AndroidVpnBridge.prepareVpn();
@@ -1187,23 +1181,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
     if (!mounted || seq != _connSeq) return;
     setState(() {
       _connecting = false;
-    });
-  }
-
-  void _panicWipe() {
-    setState(() {
-      _connected = false;
-      _connecting = false;
-      _ghostSplit = true;
-      _country = _automaticCountry;
-      _favorites = ['Germany', 'Switzerland'];
-      _entitlementDays = 3;
-      _entitlementActive = false;
-      _accountPlanCode = null;
-      _paidDeviceLimit = null;
-      _accessExpiry = null;
-      _tabIndex = 0;
-      _showOnboarding = true;
     });
   }
 
@@ -1259,7 +1236,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
   }
 
   Widget _buildScaffold(BuildContext context, NdColors c) {
-    final isDark = c.bg.computeLuminance() < 0.2;
     final onSettingsSubPage = _tabIndex == 2 && _settingsPage != 'root';
     return PopScope(
       canPop: !onSettingsSubPage,
@@ -5385,29 +5361,6 @@ class _NeverdarkAppState extends State<NeverdarkApp>
               unawaited(_toggleConnect());
             },
             child: const Text('Try again'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showLabDialog(BuildContext context, NdColors c) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: c.surface,
-        title: Text(
-          '🇬🇧 London — Coming soon',
-          style: TextStyle(color: c.textPrimary),
-        ),
-        content: Text(
-          'London is preparing for production rollout and cannot be selected yet.',
-          style: TextStyle(color: c.textSecondary, fontSize: 13),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('OK'),
           ),
         ],
       ),
