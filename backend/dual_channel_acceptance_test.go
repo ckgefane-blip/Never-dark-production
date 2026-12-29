@@ -168,9 +168,13 @@ func TestDualChannelIndependentCheckoutAcceptance(t *testing.T) {
 	if k := bot.handleUpdate(makeTGCallbackUpdate(3, 88100, "pay:create:5:3m:sbp")); k != "pay_order_created" {
 		t.Fatalf("tg create=%s", k)
 	}
+	// Duplicate callback retry with the same callback_query ID must return the same order (no duplicate).
+	if k := bot.handleUpdate(makeTGCallbackUpdate(3, 88100, "pay:create:5:3m:sbp")); k != "pay_order_created" {
+		t.Fatalf("tg create retry=%s", k)
+	}
 	tgOrders := srv.paySvc.ListForAccount(tgAcct.Key)
 	if len(tgOrders) != 1 || tgOrders[0].BaseMinor != 141747 || tgOrders[0].Devices != 5 || tgOrders[0].Days != 90 {
-		t.Fatalf("tg order mismatch vs website: %+v", tgOrders)
+		t.Fatalf("tg order mismatch vs website (or duplicate created): %+v", tgOrders)
 	}
 	tgOrd := tgOrders[0]
 	if k := bot.handleUpdate(makeTGTextUpdate(4, 88100, "/tx "+tgOrd.Code+" SBP-TG-REF-001")); k != "pay_tx_ok" {

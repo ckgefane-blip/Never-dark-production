@@ -1930,20 +1930,33 @@ function signIn(){
     .catch(function(e){ acctError(e.message || tr('co_bad_key')); });
 }
 
+var pendingOrderIdemSig = '';
+var pendingOrderIdemKey = '';
+function webOrderIdemKey(key, period, devices, way){
+  var sig = key + '|' + period + '|' + devices + '|' + way;
+  if(pendingOrderIdemSig !== sig || !pendingOrderIdemKey){
+    pendingOrderIdemSig = sig;
+    pendingOrderIdemKey = 'web-' + period + '-' + devices + '-' + way + '-' + Date.now() + '-' + Math.random().toString(36).slice(2,8);
+  }
+  return pendingOrderIdemKey;
+}
 function generateOrder(){
   var key = acctKey();
   if(!key){ showPhase('account'); renderAccount(); return; }
   var plan = planOf(checkoutPlan);
   if(!isWired(plan, curPeriod, curCurrency)){ renderOrderSummary(); return; }
   var method = methodOf(curCurrency);
-  var body = { plan: curPeriod, devices: plan ? plan.devices : 0, way: method ? method.code : '' };
-  if(method && method.code === 'usdt') body.network = 'bybit_uid';
+  var devices = plan ? plan.devices : 0;
+  var way = method ? method.code : '';
+  var body = { plan: curPeriod, devices: devices, way: way };
+  if(way === 'usdt') body.network = 'bybit_uid';
+  var idemKey = webOrderIdemKey(key, curPeriod, devices, way);
   var btn = document.getElementById('coGenerate');
   if(btn) btn.disabled = true;
   orderError('');
   fetch('/v2/orders', {
     method:'POST',
-    headers:{ 'Content-Type':'application/json', 'X-Account-Key':key },
+    headers:{ 'Content-Type':'application/json', 'X-Account-Key':key, 'Idempotency-Key':idemKey },
     body:JSON.stringify(body)
   }).then(function(r){ return r.json().then(function(d){ return { ok:r.ok, d:d }; }); })
     .then(function(x){
@@ -1952,6 +1965,8 @@ function generateOrder(){
         orderError(x.d && x.d.error === 'coming_soon' ? tr('st_coming') : ((x.d && (x.d.message || x.d.error)) || 'failed'));
         return;
       }
+      pendingOrderIdemSig = '';
+      pendingOrderIdemKey = '';
       activeOrder = x.d;
       renderPay(x.d);
       showPhase('pay');

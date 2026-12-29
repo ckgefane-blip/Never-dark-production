@@ -63,8 +63,8 @@ type pricePeriod struct {
 // when configured in Admin Console; nothing is invented or converted.
 var landingPeriods = []pricePeriod{
 	{Code: "1m", Label: "1 month", Months: 1, Days: 30, DiscountPct: 0, Enabled: true},
-	{Code: "3m", Label: "3 months", Months: 3, Days: 90, DiscountPct: 0, Enabled: true},
-	{Code: "12m", Label: "12 months", Months: 12, Days: 365, DiscountPct: 0, Enabled: true},
+	{Code: "3m", Label: "3 months", Months: 3, Days: 90, DiscountPct: 10, Enabled: true},
+	{Code: "12m", Label: "12 months", Months: 12, Days: 365, DiscountPct: 20, Enabled: true},
 }
 
 // periodPriceMinor is the total for one billing period from the monthly price:

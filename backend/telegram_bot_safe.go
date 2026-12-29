@@ -431,7 +431,7 @@ func (b *safeTelegramBot) handleUpdate(u safeTGUpdate) string {
 				if chatID == 0 {
 					return "pay_callback_no_chat"
 				}
-				return b.handlePayServiceCallback(chatID, u.CallbackQuery.From.ID, u.CallbackQuery.Data)
+				return b.handlePayServiceCallback(chatID, u.CallbackQuery.From.ID, u.CallbackQuery.ID, u.CallbackQuery.Data)
 			}
 			if b.bp != nil && b.bp.cfg.MasterEnabled {
 				acct, linked := b.bp.AccountForTelegram(u.CallbackQuery.From.ID)
@@ -1022,7 +1022,7 @@ func (b *safeTelegramBot) sendPayWaysMenu(chatID int64, devices int, plan string
 	return "pay_ways_menu"
 }
 
-func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, data string) string {
+func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, callbackID, data string) string {
 	acct, linked := b.paySvc.AccountForTelegram(userID)
 	if !linked {
 		b.sendText(chatID, "Link your account first: open NEVERDARK app -> Settings -> Account -> Link Telegram, then send /link <code> here.")
@@ -1096,7 +1096,16 @@ func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, data st
 		if len(parts) >= 6 {
 			network = parts[5]
 		}
-		ord, err := b.paySvc.CreateOrderForProduct(acct, plan, way, network, dev)
+		idemKey := ""
+		if strings.TrimSpace(callbackID) != "" {
+			idemKey = fmt.Sprintf("tg-cb-%d-%s", userID, strings.TrimSpace(callbackID))
+		}
+		var ord PayOrder
+		if idemKey != "" {
+			ord, _, err = b.paySvc.CreateOrderWithIdempotency(acct, plan, way, network, dev, idemKey)
+		} else {
+			ord, err = b.paySvc.CreateOrderForProduct(acct, plan, way, network, dev)
+		}
 		if err != nil {
 			b.sendText(chatID, "Could not create order: "+err.Error())
 			return "pay_order_err"
