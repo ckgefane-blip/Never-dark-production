@@ -58,10 +58,37 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
-      - name: Install Android NDK 28.2.13676358
-        run: sdkmanager "ndk;28.2.13676358"
+      - name: Configure Android SDK and install NDK 28.2.13676358
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT"/cmdline-tools/*/bin/sdkmanager; do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools"
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
+          test -f "$SDK_ROOT/ndk/28.2.13676358/meta/platforms.json"
 
       - uses: actions/setup-go@v5
         with:
@@ -79,6 +106,9 @@ jobs:
         run: |
           chmod +x scripts/build-transport-manager.sh
           ./scripts/build-transport-manager.sh
+          test -s app/android/app/libs/transport_manager.aar
+          test -s app/android/app/src/debug/libs/transport_manager.aar
+          ls -lh app/android/app/libs/transport_manager.aar app/android/app/src/debug/libs/transport_manager.aar
 
       - uses: subosito/flutter-action@v2
         with:

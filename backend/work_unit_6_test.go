@@ -8,11 +8,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 func newWU6Env(t *testing.T) (*Server, *Account, *Account, *safeTelegramBot, *[]tgSentMessage) {
+	t.Helper()
+	srv, accA, accB, bot, sent, _ := newWU6EnvWithMu(t)
+	return srv, accA, accB, bot, sent
+}
+
+func newWU6EnvWithMu(t *testing.T) (*Server, *Account, *Account, *safeTelegramBot, *[]tgSentMessage, *sync.Mutex) {
 	t.Helper()
 	t.Setenv("ADMIN_SECRET", "adm-wu6")
 	t.Setenv("WEBHOOK_SECRET", "hook-wu6")
@@ -41,10 +48,10 @@ func newWU6Env(t *testing.T) (*Server, *Account, *Account, *safeTelegramBot, *[]
 		t.Fatal(err)
 	}
 
-	bot, sent, _ := newMockTelegramBot(t, srv, "999001")
+	bot, sent, mu := newMockTelegramBot(t, srv, "999001")
 	bot.paySvc = srv.paySvc
 	srv.paySvc.AdminChatID = func() int64 { return 999001 }
-	return srv, accA, accB, bot, sent
+	return srv, accA, accB, bot, sent, mu
 }
 
 func TestWU6FailClosedStartupReconciliation(t *testing.T) {
@@ -265,7 +272,7 @@ func TestWU6UnifiedTelegramCommandsAndAuth(t *testing.T) {
 }
 
 func TestWU6NotificationWorkerLifecycleAndDelivery(t *testing.T) {
-	srv, accA, _, bot, sent := newWU6Env(t)
+	srv, accA, _, bot, sent, mu := newWU6EnvWithMu(t)
 
 	// Link customer A so active_customer resolves chat ID.
 	code, err := srv.paySvc.LinkCode(accA.Key)
@@ -290,7 +297,9 @@ func TestWU6NotificationWorkerLifecycleAndDelivery(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	close(stop)
 
+	mu.Lock()
 	msg := lastMessageFor(*sent, 60001)
+	mu.Unlock()
 	if !strings.Contains(msg, ord.Code) {
 		t.Fatalf("expected outbox worker to deliver activation message for %s, got %q", ord.Code, msg)
 	}
