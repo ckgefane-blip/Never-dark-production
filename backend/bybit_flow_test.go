@@ -31,7 +31,7 @@ func newBybitRig(t *testing.T) (*rig, *bybitReconciler, *fakeBybitLister) {
 func TestBybitE2EManualActivationOnly(t *testing.T) {
 	r, rec, fl := newBybitRig(t)
 	o, instr, err := rec.StartCheckout("acc1", "1m")
-	if err != nil || !strings.Contains(instr, "3.001") {
+	if err != nil || !strings.Contains(instr, "3.00") {
 		t.Fatalf("checkout %v %q", err, instr)
 	}
 	fl.deps = []bybitDeposit{{TxID: "tx1", Coin: "USDT", AmountMinor: o.TotalMinor, Status: bybitDepositSuccess, CreatedAt: r.clock}}

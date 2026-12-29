@@ -28,7 +28,7 @@ const adminDashboardHTML = `<!doctype html>
   body{margin:0;background:radial-gradient(1200px 600px at 75% -10%,rgba(79,216,235,.10),transparent 60%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex}
   .sidebar{width:236px;background:linear-gradient(180deg,#0b171c 0%,#060d10 100%);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:20px 14px;position:fixed;top:0;bottom:0;left:0;z-index:30;transition:transform .2s}
   .brand{display:flex;flex-direction:column;align-items:center;gap:8px;padding:6px 0 18px;border-bottom:1px solid rgba(79,216,235,.16);margin-bottom:14px}
-  .logo{width:46px;height:46px;border-radius:50%;border:1.5px solid var(--gold);display:grid;place-items:center;font-weight:800;font-size:20px;color:var(--gold2);background:radial-gradient(circle,rgba(79,216,235,.22),rgba(79,216,235,.04));box-shadow:0 0 18px rgba(79,216,235,.25)}
+  .logo{width:52px;height:52px;display:grid;place-items:center;border-radius:14px;box-shadow:0 0 22px rgba(79,216,235,.22)}
   .brand-name{letter-spacing:.2em;font-size:12px;font-weight:700;color:var(--gold2)}
   .nav{display:flex;flex-direction:column;gap:4px;overflow-y:auto;flex:1}
   .nav button{background:none;border:1px solid transparent;color:var(--muted);padding:10px 12px;border-radius:10px;display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:600;cursor:pointer;text-align:left;transition:.15s}
@@ -93,7 +93,7 @@ const adminDashboardHTML = `<!doctype html>
 <body>
   <aside class="sidebar" id="sidebar">
     <div class="brand">
-      <div class="logo">N</div>
+      <div class="logo"><svg width="52" height="52" viewBox="0 0 100 100" role="img" aria-label="NEVERDARK logo"><rect x="2" y="2" width="96" height="96" rx="24" fill="#0d1a1f" stroke="#1b434d" stroke-width="3"/><g transform="translate(12.5 13.3) scale(.75)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="6.2"><path d="M71 23.2A34 34 0 1 1 29 23.2" stroke="#4fd8eb"/><path d="M38 64V38L62 64V10" stroke="#e8f3f6"/></g></svg></div>
       <div class="brand-name">NEVERDARK</div>
     </div>
     <nav class="nav" id="nav">
@@ -116,6 +116,7 @@ const adminDashboardHTML = `<!doctype html>
     <header class="topbar">
       <div style="display:flex;align-items:center;gap:10px">
         <button class="mob-menu" onclick="document.getElementById('sidebar').classList.toggle('open')">☰</button>
+        <svg width="26" height="26" viewBox="0 0 100 100" aria-hidden="true" style="flex:none"><rect x="2" y="2" width="96" height="96" rx="24" fill="#0d1a1f" stroke="#1b434d" stroke-width="3"/><g transform="translate(12.5 13.3) scale(.75)" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="6.2"><path d="M71 23.2A34 34 0 1 1 29 23.2" stroke="#4fd8eb"/><path d="M38 64V38L62 64V10" stroke="#e8f3f6"/></g></svg>
         <div>
           <div class="title">NEVERDARK · Owner Console</div>
           <div class="subtitle">Secure. Private. Unrestricted.</div>
