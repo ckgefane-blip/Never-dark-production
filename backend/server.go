@@ -125,6 +125,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/v1/payments/orders", s.handleOrderStatus)
 	mux.HandleFunc("/v1/admin/orders", s.handleAdminListOrders)
 	mux.HandleFunc("/admin", s.handleAdminDashboard)
+	mux.HandleFunc("/guide", s.handlePurchaseGuide)
+	mux.HandleFunc("/guide/", s.handlePurchaseGuide)
 	mux.HandleFunc("/v1/nodes", s.handleNodes)
 	mux.HandleFunc("/v1/weather", s.handleWeather)
 	mux.HandleFunc("/v1/weather/report", s.handleWeatherReport)

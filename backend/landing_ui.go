@@ -14,6 +14,19 @@ import (
 //go:embed landing.html
 var landingPageHTML string
 
+//go:embed purchase_guide.html
+var purchaseGuideHTML string
+
+func (s *Server) handlePurchaseGuide(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write([]byte(purchaseGuideHTML))
+}
+
 type publicPlanInfo struct {
 	Code       string            `json:"code"`
 	Days       int               `json:"days"`

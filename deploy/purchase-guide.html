@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23060d10'/%3E%3Cg transform='translate(12.5 13.3) scale(.75)' fill='none' stroke-linecap='round' stroke-linejoin='round' stroke-width='6'%3E%3Cpath d='M71 23.2A34 34 0 1 1 29 23.2' stroke='%234fd8eb'/%3E%3Cpath d='M38 64V38L62 64V10' stroke='%23e8f3f6'/%3E%3C/g%3E%3C/svg%3E">
+<title>NEVERDARK · Interactive Purchase Guide</title>
+<style>
+  :root{color-scheme:dark;--bg:#060d10;--panel:#0d1a1f;--panel2:#10222a;--line:#14262c;--line2:#1f4a55;--text:#e8f3f6;--mute:#7f9aa2;--cy:#4fd8eb;--cy2:#8ae8f5;--ok:#4ade80;--warn:#fbbf24}
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(900px 500px at 80% -10%,rgba(79,216,235,.14),transparent 60%),var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;min-height:100vh}
+  .wrap{max-width:860px;margin:0 auto;padding:22px 16px 60px}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--line);margin-bottom:22px}
+  .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--text);font-weight:800;letter-spacing:.12em;font-size:14px}
+  .cy{color:var(--cy)}
+  .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(79,216,235,.12);border:1px solid rgba(79,216,235,.3);color:var(--cy2);font-size:11.5px;font-weight:700}
+  h1{font-size:clamp(26px,4.5vw,38px);line-height:1.15;margin:10px 0 8px}
+  .lead{color:var(--mute);margin:0 0 22px;font-size:15px}
+  .controls{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:18px}
+  .ctrl-box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px}
+  .ctrl-lbl{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);font-weight:700;margin-bottom:8px}
+  .pills{display:flex;gap:6px;flex-wrap:wrap}
+  .pill{background:var(--panel2);border:1px solid var(--line);color:var(--mute);padding:8px 12px;border-radius:10px;font-size:12.5px;font-weight:700;cursor:pointer;transition:.15s;font-family:inherit}
+  .pill:hover{border-color:var(--line2);color:var(--text)}
+  .pill.on{background:var(--cy);color:#052830;border-color:var(--cy)}
+  .prog-wrap{margin:18px 0 14px}
+  .prog-meta{display:flex;justify-content:space-between;font-size:12px;color:var(--mute);margin-bottom:6px}
+  .prog-bar{height:8px;border-radius:999px;background:var(--panel2);overflow:hidden;border:1px solid var(--line)}
+  .prog-fill{height:100%;background:linear-gradient(90deg,var(--cy),var(--ok));width:0%;transition:width .25s ease}
+  .steps{display:flex;flex-direction:column;gap:10px}
+  .step{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;cursor:pointer;transition:border-color .16s,background .16s}
+  .step:hover{border-color:var(--line2)}
+  .step.active{border-color:var(--cy);background:linear-gradient(180deg,#10232b,#0d1a1f);box-shadow:0 10px 30px -18px rgba(79,216,235,.45)}
+  .step.done{border-color:rgba(74,222,128,.45)}
+  .step-h{display:flex;align-items:center;gap:12px}
+  .num{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:13px;background:var(--panel2);border:1px solid var(--line2);color:var(--cy2);flex:0 0 30px}
+  .step.done .num{background:rgba(74,222,128,.18);border-color:var(--ok);color:var(--ok)}
+  .step-title{font-weight:700;font-size:15px;flex:1}
+  .step-chk{font-size:11.5px;color:var(--mute);border:1px solid var(--line2);border-radius:8px;padding:4px 9px;background:transparent;cursor:pointer;font-family:inherit}
+  .step.done .step-chk{color:var(--ok);border-color:rgba(74,222,128,.4)}
+  .step-body{margin:12px 0 0 42px;color:#cfe4ea;font-size:14px}
+  .step-body p{margin:0 0 10px}
+  .tip{background:rgba(79,216,235,.08);border:1px solid rgba(79,216,235,.25);border-radius:10px;padding:10px 12px;font-size:12.5px;color:var(--cy2);margin-top:8px}
+  .warn{background:rgba(251,191,36,.08);border:1px solid rgba(251,191,36,.3);border-radius:10px;padding:10px 12px;font-size:12.5px;color:#fde68a;margin-top:8px}
+  .cmd{display:inline-flex;align-items:center;gap:8px;background:#071014;border:1px solid var(--line2);border-radius:8px;padding:6px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:var(--cy2);margin:4px 4px 4px 0}
+  .cmd button{background:var(--panel2);border:1px solid var(--line2);color:var(--text);border-radius:6px;padding:2px 7px;font-size:11px;cursor:pointer}
+  .nav-btns{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:18px;flex-wrap:wrap}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:linear-gradient(180deg,#5ce0f2,#33c3d8);color:#052830;border:0;border-radius:11px;padding:11px 18px;font-weight:800;font-size:13.5px;text-decoration:none;cursor:pointer;font-family:inherit}
+  .btn.sec{background:var(--panel2);color:var(--text);border:1px solid var(--line2)}
+  .faq{margin-top:26px}
+  .faq h2{font-size:18px;margin:0 0 12px}
+  details{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px}
+  summary{font-weight:700;cursor:pointer;font-size:14px}
+  details p{color:var(--mute);font-size:13.5px;margin:8px 0 0}
+  .foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:12.5px;color:var(--mute)}
+  .foot a{color:var(--cy2);text-decoration:none}
+  @media(max-width:680px){.controls{grid-template-columns:1fr}.step-body{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="https://api.otsi.cc/">
+      <svg width="30" height="30" viewBox="6 2 88 90" fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"><path d="M71 23.2A34 34 0 1 1 29 23.2" stroke="#4fd8eb"/><path d="M38 64V38L62 64V10" stroke="#e8f3f6"/></svg>
+      <span>NEVER<span class="cy">DARK</span></span>
+    </a>
+    <span class="badge">Step-by-step purchase guide</span>
+  </header>
+
+  <h1>How to buy your <span class="cy">NEVERDARK</span> subscription</h1>
+  <p class="lead">Choose how you want to pay below. Both the Website and Telegram bot use the exact same plans, prices, device limits, and activation system.</p>
+
+  <div class="controls">
+    <div class="ctrl-box">
+      <div class="ctrl-lbl">1. Where do you want to buy?</div>
+      <div class="pills" id="chPills">
+        <button type="button" class="pill on" data-ch="web">Website</button>
+        <button type="button" class="pill" data-ch="tg">Telegram Bot</button>
+        <button type="button" class="pill" data-ch="app">Android App</button>
+      </div>
+    </div>
+    <div class="ctrl-box">
+      <div class="ctrl-lbl">2. Choose your payment method</div>
+      <div class="pills" id="payPills">
+        <button type="button" class="pill on" data-pay="sbp">RUB · SBP</button>
+        <button type="button" class="pill" data-pay="ngn">NGN · Bank</button>
+        <button type="button" class="pill" data-pay="usdt">USDT · Bybit</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="prog-wrap">
+    <div class="prog-meta"><span id="progText">Step 1 of 6</span><span id="doneText">0 completed</span></div>
+    <div class="prog-bar"><div class="prog-fill" id="progFill"></div></div>
+  </div>
+
+  <div class="steps" id="stepsList"></div>
+
+  <div class="nav-btns">
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn sec" id="prevBtn">← Previous step</button>
+      <button type="button" class="btn" id="nextBtn">Next step →</button>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <a class="btn sec" href="https://api.otsi.cc/#pricing">Open Website Pricing</a>
+      <a class="btn" href="https://t.me/neverdark_vpn_bot">Open @neverdark_vpn_bot</a>
+    </div>
+  </div>
+
+  <section class="faq">
+    <h2>Quick answers before you transfer</h2>
+    <details open><summary>Why is the order amount slightly higher (e.g. +0.01 or +0.001)?</summary><p>Every order gets a tiny unique decimal offset so our verification matches your exact transfer automatically and avoids confusion with other customers. Always send the <strong>exact</strong> amount shown on your order.</p></details>
+    <details><summary>Do I need Telegram to buy on the website?</summary><p>No. You can create an Account Key, choose your plan, view payment details, submit your reference, and track activation 100% in your browser on <a href="https://api.otsi.cc/#pricing" style="color:var(--cy2)">api.otsi.cc</a>.</p></details>
+    <details><summary>How long does activation take after I submit proof?</summary><p>Once you submit your transaction reference, the owner receives an instant alert, verifies your payment, and activates your subscription once — extending your expiry and applying your exact device allowance (1, 3, 5, or 10 devices).</p></details>
+    <details><summary>What if I sent the wrong amount or need help?</summary><p>Open <a href="https://t.me/neverdark_vpn_bot" style="color:var(--cy2)">@neverdark_vpn_bot</a> and send <code>/paysupport &lt;your order code and issue&gt;</code> — never share your Account Key in chat.</p></details>
+  </section>
+
+  <footer class="foot">
+    <span>NEVERDARK VPN · Solo (1) · Plus (3) · Family (5) · Max (10 devices) · 1, 3, or 12 months</span>
+    <span><a href="https://api.otsi.cc/">Website</a> · <a href="https://t.me/neverdark_vpn">Channel</a> · <a href="https://t.me/neverdark_vpn_bot">Bot</a></span>
+  </footer>
+</div>
+
+<script>
+var ch = 'web', pay = 'sbp', active = 0, done = {};
+
+var PAY_INFO = {
+  sbp: {
+    name: 'RUB · SBP transfer',
+    send: 'Open your banking app, choose SBP transfer, and send the exact RUB amount (including kopecks) to the phone number, bank, and recipient displayed on your order.',
+    ref: 'your transfer time or SBP comment / receipt reference',
+    warn: 'Do NOT round off kopecks — the exact kopecks identify your order.'
+  },
+  ngn: {
+    name: 'NGN · Bank transfer',
+    send: 'Open your Nigerian bank app and transfer the exact NGN amount shown on your order to the displayed bank name, account number, and account name.',
+    ref: 'your bank transfer session ID or narration / sender name',
+    warn: 'Include your order code in the transfer narration when your bank supports it.'
+  },
+  usdt: {
+    name: 'USDT · Bybit UID transfer',
+    send: 'Open Bybit → Assets → Transfer / Internal Transfer → USDT, enter the exact Bybit UID shown on your order, and send the exact USDT amount (including all decimal digits).',
+    ref: 'your Bybit sender UID or internal transfer ID',
+    warn: 'Use Bybit internal UID transfer (zero network fee) and keep all decimals.'
+  }
+};
+
+function getSteps(){
+  var p = PAY_INFO[pay];
+  if(ch === 'web'){
+    return [
+      { t: 'Open the Pricing section', b: 'Go to <strong>api.otsi.cc/#pricing</strong>. Select your currency (<strong>' + p.name + '</strong>) and duration (<strong>1, 3, or 12 months</strong>).', tip: 'Every tier shows your device limit: Solo (1), Plus (3), Family (5), or Max (10 devices).' },
+      { t: 'Choose your plan tier', b: 'Click the plan that matches how many devices you want to protect. The checkout sheet opens right in your browser — no Telegram required.' },
+      { t: 'Create or enter your Account Key', b: 'New customer? Click <strong>Create Account Key</strong> and save your <code>ND-XXXX-XXXX-XXXX-XXXX</code> key safely. Already using the app? Paste your existing key to extend that exact account.', warn: 'Your Account Key is your login. Save it securely and never post it in public chats.' },
+      { t: 'Generate your order', b: 'Review your plan, device count, duration, and total, then click <strong>Generate order</strong>. You will get a unique order code (<code>NV-...</code>), exact amount, and live payment instructions.' },
+      { t: 'Send exact payment & submit proof', b: p.send + ' Then paste <strong>' + p.ref + '</strong> into the confirmation box and click <strong>I paid</strong>.', warn: p.warn },
+      { t: 'Wait for confirmation & connect', b: 'The checkout page automatically polls your order status every 5 seconds. As soon as the owner verifies your transfer, your status switches to <strong>ACTIVE</strong> with your exact device limit and expiry date.' }
+    ];
+  }
+  if(ch === 'tg'){
+    return [
+      { t: 'Link your NEVERDARK account', b: 'Open the NEVERDARK Android app → <strong>Settings → Account → Link Telegram</strong> to get your 8-character code, then send it to <strong>@neverdark_vpn_bot</strong>:', cmds: ['/link YOURCODE'], tip: 'Link codes are single-use and expire automatically for your security.' },
+      { t: 'Open the plan catalogue', b: 'In <strong>@neverdark_vpn_bot</strong>, send the buy command to view all live configured plans and device tiers:', cmds: ['/buy'], tip: 'Only active, verified payment methods and prices appear in the menu.' },
+      { t: 'Select tier, duration & payment method', b: 'Tap your device tier (<strong>Solo / Plus / Family / Max</strong>), then duration (<strong>1, 3, or 12 months</strong>), then choose <strong>' + p.name + '</strong>.' },
+      { t: 'Save your order instructions', b: 'The bot creates a persistent order and replies with your unique order code (<code>NV-...</code>), the exact transfer amount, receiving details, and expiry timer.', cmds: ['/orders'] },
+      { t: 'Send exact payment & submit reference', b: p.send + ' Then send your proof command in Telegram using <strong>' + p.ref + '</strong>:', cmds: ['/tx NV-XXXX REF123'], warn: p.warn },
+      { t: 'Receive instant activation confirmation', b: 'Our owner receives an instant alert and verifies your transfer. Once approved, your subscription activates exactly once and the bot messages you immediately with your new expiry date.' }
+    ];
+  }
+  return [
+    { t: 'Open Settings → Account → Plan', b: 'Launch the NEVERDARK Android app, tap <strong>Settings</strong>, open <strong>Account</strong>, and tap <strong>Choose plan</strong>.' },
+    { t: 'Select devices & duration', b: 'Pick <strong>Solo (1)</strong>, <strong>Plus (3)</strong>, <strong>Family (5)</strong>, or <strong>Max (10 devices)</strong>, then select <strong>1, 3, or 12 months</strong>.' },
+    { t: 'Choose ' + p.name, b: 'Select <strong>' + p.name + '</strong> to lock your rate and generate a unique payment order.' },
+    { t: 'Transfer the exact amount', b: p.send, warn: p.warn },
+    { t: 'Tap “I paid” with your reference', b: 'Enter <strong>' + p.ref + '</strong> and submit proof. The order moves to pending owner verification.' },
+    { t: 'Enjoy instant VPN protection', b: 'Once verified, your app updates automatically with your purchased device allowance and expiry date. Tap Connect on Home!' }
+  ];
+}
+
+function copyText(txt, btn){
+  if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(function(){});
+  var old = btn.textContent; btn.textContent = 'Copied';
+  setTimeout(function(){ btn.textContent = old; }, 1200);
+}
+
+function render(){
+  var steps = getSteps();
+  var list = document.getElementById('stepsList');
+  list.innerHTML = '';
+  steps.forEach(function(s, i){
+    var key = ch + ':' + i;
+    var isDone = !!done[key];
+    var el = document.createElement('div');
+    el.className = 'step' + (i === active ? ' active' : '') + (isDone ? ' done' : '');
+    var cmdsHtml = '';
+    if(s.cmds){
+      cmdsHtml = '<div>' + s.cmds.map(function(c){
+        return '<span class="cmd"><span>' + c + '</span><button type="button" data-copy="' + c + '">Copy</button></span>';
+      }).join('') + '</div>';
+    }
+    var bodyHtml = (i === active || isDone)
+      ? '<div class="step-body"><p>' + s.b + '</p>' + cmdsHtml
+        + (s.tip ? '<div class="tip">' + s.tip + '</div>' : '')
+        + (s.warn ? '<div class="warn">' + s.warn + '</div>' : '')
+        + '</div>'
+      : '';
+    el.innerHTML = '<div class="step-h"><div class="num">' + (isDone ? '✓' : (i + 1)) + '</div><div class="step-title">' + s.t + '</div><button type="button" class="step-chk" data-chk="' + i + '">' + (isDone ? 'Done' : 'Mark done') + '</button></div>' + bodyHtml;
+    el.addEventListener('click', function(e){
+      if(e.target.dataset && e.target.dataset.copy){ copyText(e.target.dataset.copy, e.target); return; }
+      if(e.target.dataset && e.target.dataset.chk !== undefined){
+        var k = ch + ':' + e.target.dataset.chk;
+        done[k] = !done[k];
+        if(done[k] && active < steps.length - 1) active++;
+        render();
+        return;
+      }
+      active = i;
+      render();
+    });
+    list.appendChild(el);
+  });
+  var doneCount = 0;
+  for(var i = 0; i < steps.length; i++){ if(done[ch + ':' + i]) doneCount++; }
+  document.getElementById('progText').textContent = 'Step ' + (active + 1) + ' of ' + steps.length;
+  document.getElementById('doneText').textContent = doneCount + ' of ' + steps.length + ' completed';
+  document.getElementById('progFill').style.width = Math.round(((doneCount || (active + 1) / 2) / steps.length) * 100) + '%';
+  document.getElementById('prevBtn').disabled = active === 0;
+  document.getElementById('nextBtn').disabled = active === steps.length - 1;
+}
+
+document.querySelectorAll('#chPills .pill').forEach(function(b){
+  b.addEventListener('click', function(){
+    document.querySelectorAll('#chPills .pill').forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on'); ch = b.dataset.ch; active = 0; render();
+  });
+});
+document.querySelectorAll('#payPills .pill').forEach(function(b){
+  b.addEventListener('click', function(){
+    document.querySelectorAll('#payPills .pill').forEach(function(x){ x.classList.remove('on'); });
+    b.classList.add('on'); pay = b.dataset.pay; render();
+  });
+});
+document.getElementById('prevBtn').addEventListener('click', function(){ if(active > 0){ active--; render(); } });
+document.getElementById('nextBtn').addEventListener('click', function(){ active = Math.min(5, active + 1); render(); });
+render();
+</script>
+</body>
+</html>

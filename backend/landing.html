@@ -335,6 +335,7 @@ button.btn-g{background:transparent}
       <a href="#how" data-i18n="nav_how">How it works</a>
       <a href="#why" data-i18n="nav_why">Why it works</a>
       <a href="#pricing" data-i18n="nav_pricing">Pricing</a>
+      <a href="#guide">Guide</a>
       <a href="#faq" data-i18n="nav_faq">FAQ</a>
       <a href="#community" data-i18n="nav_support">Support</a>
     </nav>
@@ -612,6 +613,27 @@ button.btn-g{background:transparent}
         <p data-i18n="tg_p">Get service updates, setup tips and new locations first, and talk to a real person when you need help. Ask about gift codes: give a month, get a month.</p>
       </div>
       <a href="https://t.me/neverdark_vpn" class="btn btn-tg btn-lg" data-tg rel="noopener"><svg class="tgi" aria-hidden="true"><use href="#tg-ico"/></svg><span data-i18n="tg_btn">Join our Telegram channel</span></a>
+    </div>
+  </div>
+</section>
+
+<!-- INTERACTIVE PURCHASE GUIDE -->
+<section class="sec" id="guide" style="padding-top:24px;padding-bottom:24px">
+  <div class="wrap">
+    <div class="center rv" style="margin-bottom:20px">
+      <div class="eyebrow">Step-by-step guide</div>
+      <h2>How to buy your <span class="cy">NEVERDARK</span> plan</h2>
+      <p class="sub">Pick your checkout channel and payment method for clear, step-by-step instructions. Same prices, same device limits, same instant activation.</p>
+    </div>
+    <div style="background:var(--panel);border:1px solid var(--line2);border-radius:20px;overflow:hidden;box-shadow:0 24px 60px -30px rgba(79,216,235,.28)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;background:var(--panel2);border-bottom:1px solid var(--line);flex-wrap:wrap">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn btn-g" style="padding:7px 12px;font-size:12.5px" onclick="document.getElementById('guideFrame').src='/guide'">Reset Guide</button>
+          <a href="/guide" target="_blank" rel="noopener" class="btn btn-g" style="padding:7px 12px;font-size:12.5px">Open Fullscreen ↗</a>
+        </div>
+        <a href="https://t.me/neverdark_vpn_bot" target="_blank" rel="noopener" class="btn btn-p" style="padding:7px 14px;font-size:12.5px">Buy via @neverdark_vpn_bot</a>
+      </div>
+      <iframe id="guideFrame" src="/guide" title="NEVERDARK Interactive Purchase Guide" loading="lazy" style="width:100%;height:760px;border:0;background:#060d10;display:block"></iframe>
     </div>
   </div>
 </section>
