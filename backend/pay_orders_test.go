@@ -62,10 +62,10 @@ func TestUniqueOffsetsAndFormat(t *testing.T) {
 	r := newRig(t)
 	a := r.create("acc1", "1m", "usdt", "")
 	b := r.create("acc2", "1m", "usdt", "")
-	if a.TotalMinor != 3001000 || b.TotalMinor != 3002000 {
-		t.Fatalf("totals %d %d", a.TotalMinor, b.TotalMinor)
+	if a.TotalMinor != 3000000 || b.TotalMinor != 3000000 || a.OffsetMinor != 0 || b.OffsetMinor != 0 {
+		t.Fatalf("totals %d/%d offsets %d/%d, want exact 3000000 with 0 offset", a.TotalMinor, b.TotalMinor, a.OffsetMinor, b.OffsetMinor)
 	}
-	if PayFormat("usdt", a.TotalMinor) != "3.001" {
+	if PayFormat("usdt", a.TotalMinor) != "3.000" {
 		t.Fatal(PayFormat("usdt", a.TotalMinor))
 	}
 	if !strings.HasPrefix(a.Code, "NV-") || a.Code == b.Code {
@@ -134,24 +134,24 @@ func TestPartialThenTopUp(t *testing.T) {
 	r := newRig(t)
 	a := r.create("acc1", "1m", "usdt", "")
 	r.svc.Claim(a.ID, "acc1", "uid 12345")
-	if _, err := r.svc.Confirm(a.ID, "owner", 2001000); err != ErrPayUnderpaid {
+	if _, err := r.svc.Confirm(a.ID, "owner", 2000000); err != ErrPayUnderpaid {
 		t.Fatalf("got %v", err)
 	}
-	o, err := r.svc.ConfirmPartial(a.ID, "owner", 2001000, false)
+	o, err := r.svc.ConfirmPartial(a.ID, "owner", 2000000, false)
 	if err != nil || o.Status != PayPartial || o.ShortfallMinor != 1000000 {
 		t.Fatalf("%v %+v", err, o)
 	}
 	if r.ent.calls != 0 {
 		t.Fatal("no days before full payment")
 	}
-	if _, err := r.svc.Confirm(a.ID, "owner", 3001000); err != nil {
+	if _, err := r.svc.Confirm(a.ID, "owner", 3000000); err != nil {
 		t.Fatal(err)
 	}
 	var sum int64
 	for _, x := range r.svc.LedgerRows() {
 		sum += x.ReceivedMinor
 	}
-	if sum != 3001000 || r.ent.days["acc1"] != 30 {
+	if sum != 3000000 || r.ent.days["acc1"] != 30 {
 		t.Fatalf("sum %d days %d", sum, r.ent.days["acc1"])
 	}
 }
@@ -237,8 +237,8 @@ func TestSbpNeedsPricesBeforeSwitchOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	o := r.create("acc1", "1m", "sbp", "")
-	if PayFormat("sbp", o.TotalMinor) != "280.01" {
-		t.Fatal(PayFormat("sbp", o.TotalMinor))
+	if o.TotalMinor != 28000 || o.OffsetMinor != 0 || PayFormat("sbp", o.TotalMinor) != "280.00" {
+		t.Fatalf("got total=%d offset=%d fmt=%s, want 28000/0/280.00", o.TotalMinor, o.OffsetMinor, PayFormat("sbp", o.TotalMinor))
 	}
 }
 

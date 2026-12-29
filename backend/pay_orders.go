@@ -854,7 +854,6 @@ func (s *PayService) createOrderCore(acct, plan, way, network string, devices in
 	dayStart := now.In(s.loc())
 	dayStart = time.Date(dayStart.Year(), dayStart.Month(), dayStart.Day(), 0, 0, 0, 0, dayStart.Location())
 	openForAcct, today := 0, 0
-	usedTotals := map[int64]bool{}
 	usedCodes := map[string]bool{}
 	for _, o := range s.st.Orders {
 		if o.Way != way && o.AccountKey != acct {
@@ -863,9 +862,6 @@ func (s *PayService) createOrderCore(acct, plan, way, network string, devices in
 		if s.holding(o, now) {
 			if o.AccountKey == acct {
 				openForAcct++
-			}
-			if o.Way == way {
-				usedTotals[o.TotalMinor] = true
 			}
 			usedCodes[o.Code] = true
 		}
@@ -880,17 +876,8 @@ func (s *PayService) createOrderCore(acct, plan, way, network string, devices in
 		return PayOrder{}, ErrPayCapReached
 	}
 
-	// smallest unused offset for this way
-	var offset int64
-	for k := int64(1); k <= payMaxSlots; k++ {
-		if !usedTotals[base+k*w.Step] {
-			offset = k * w.Step
-			break
-		}
-	}
-	if offset == 0 {
-		return PayOrder{}, ErrPayNoSlot
-	}
+	// Charge the exact authoritative configured price with no artificial offset.
+	// Orders are identified by their unique order code (NV-XXXX) and tx reference.
 	code := ""
 	for i := 0; i < 200; i++ {
 		c := fmt.Sprintf("NV-%d", 1000+payRandInt(9000))
@@ -906,7 +893,7 @@ func (s *PayService) createOrderCore(acct, plan, way, network string, devices in
 	o := &PayOrder{
 		ID: payNewID("po_"), Code: code, AccountKey: acct, Plan: plan, Devices: devices, Days: days,
 		Way: way, Network: network, Currency: w.Currency,
-		BaseMinor: base, OffsetMinor: offset, TotalMinor: base + offset,
+		BaseMinor: base, OffsetMinor: 0, TotalMinor: base,
 		PriceVersion: s.st.Settings.Version, Status: PayCreated, CreatedAt: now,
 		ExpiresAt:      now.Add(time.Duration(s.st.Settings.WindowMin) * time.Minute),
 		IdempotencyKey: idemKey, ReqFingerprint: fp,

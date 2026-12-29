@@ -110,8 +110,8 @@ func TestDualChannelIndependentCheckoutAcceptance(t *testing.T) {
 	if webOrder.PayTo["phone"] != "+79990001122" {
 		t.Fatalf("web order missing receiving phone: %+v", webOrder.PayTo)
 	}
-	if webOrder.AmountMinor <= 141747 {
-		t.Fatalf("web order amountMinor=%d must include unique offset above base 141747", webOrder.AmountMinor)
+	if webOrder.AmountMinor != 141747 {
+		t.Fatalf("web order amountMinor=%d, want exact configured base 141747", webOrder.AmountMinor)
 	}
 
 	// Website customer submits claim via browser API.
