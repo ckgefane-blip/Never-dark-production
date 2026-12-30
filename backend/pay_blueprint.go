@@ -1663,10 +1663,8 @@ func bpVerifyBotSig(secret, ts, sig string, body []byte, now time.Time) bool {
 func (s *Server) handleBPWebhook(w http.ResponseWriter, r *http.Request) {
 	provider := r.PathValue("provider")
 	if provider == "lava_top" && s.paySvc != nil {
-		if cfg := lavaConfigFromEnv(); cfg.WebhookSecret != "" {
-			s.handleLavaTopWebhook(w, r)
-			return
-		}
+		s.handleLavaTopWebhook(w, r)
+		return
 	}
 	bp := s.bp()
 	prov := bp.providers[provider]

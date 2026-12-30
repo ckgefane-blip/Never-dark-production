@@ -210,3 +210,53 @@ func TestLavaWebhookAuthValidationIdempotencyAndFulfilment(t *testing.T) {
 		t.Fatalf("USDT regression: %v", err)
 	}
 }
+
+func TestLavaWebhookRejectsEmptySecretAndAPIKeyFallback(t *testing.T) {
+	srv, _, _ := newLavaTestEnv(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postWH := func(key, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/webhooks/lava_top", bytes.NewReader([]byte(body)))
+		req.Header.Set("Content-Type", "application/json")
+		if key != "" {
+			req.Header.Set("X-Api-Key", key)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	const apiKey = "lava-api-key-must-not-auth-webhook"
+	const whSecret = "separate-webhook-secret-64hex"
+	pingBody := `{"eventType":"ping","contractId":"auth-check"}`
+
+	// Empty LAVA_WEBHOOK_SECRET must fail closed even when LAVA_API_KEY is set.
+	t.Setenv("LAVA_API_KEY", apiKey)
+	t.Setenv("LAVA_WEBHOOK_SECRET", "")
+	if code := postWH("", pingBody); code != http.StatusUnauthorized {
+		t.Fatalf("empty secret + missing header=%d, want 401", code)
+	}
+	if code := postWH(apiKey, pingBody); code != http.StatusUnauthorized {
+		t.Fatalf("empty secret + API key=%d, want 401", code)
+	}
+
+	// Separate LAVA_WEBHOOK_SECRET set: missing, wrong, and API key must all return 401.
+	t.Setenv("LAVA_WEBHOOK_SECRET", whSecret)
+	if code := postWH("", pingBody); code != http.StatusUnauthorized {
+		t.Fatalf("missing header=%d, want 401", code)
+	}
+	if code := postWH("wrong-secret", pingBody); code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret=%d, want 401", code)
+	}
+	if code := postWH(apiKey, pingBody); code != http.StatusUnauthorized {
+		t.Fatalf("API key accepted as webhook secret=%d, want 401", code)
+	}
+	// Separate webhook secret is accepted harmlessly (outcome=ignored, no state mutation).
+	if code := postWH(whSecret, pingBody); code != http.StatusOK {
+		t.Fatalf("valid webhook secret=%d, want 200", code)
+	}
+}

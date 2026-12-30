@@ -60,14 +60,16 @@ func TestEndToEndUpgradeDowngradeGrandfatherAndBackups(t *testing.T) {
 	}
 	oid := ord.ID
 
-	// Verified webhook moves state to PAID_ELIGIBLE (must NOT grant access yet).
+	// Verified Blueprint webhook moves state to PAID_ELIGIBLE (must NOT grant access yet).
+	// Production POST /v1/webhooks/lava_top is exclusively handled by PayService.HandleLavaWebhook.
 	whBody := `{"event_id":"ev-up","order_id":"","client_reference":"` + oid + `","status":"paid","amount":"524.99","currency":"RUB"}`
-	whReq := httptest.NewRequest("POST", "/v1/webhooks/lava_top", strings.NewReader(whBody))
-	whReq.Header.Set("X-Api-Key", "wh-sec")
-	whRec := httptest.NewRecorder()
-	h.ServeHTTP(whRec, whReq)
-	if whRec.Code != 200 || !strings.Contains(whRec.Body.String(), bpPaidElig) {
-		t.Fatalf("webhook code=%d body=%s", whRec.Code, whRec.Body.String())
+	whHdr := http.Header{"X-Api-Key": []string{"wh-sec"}}
+	ev, verr := bp.providers["lava_top"].VerifyWebhook(whHdr, []byte(whBody))
+	if verr != nil {
+		t.Fatalf("verify webhook: %v", verr)
+	}
+	if st := bp.ApplyEvent("lava_top", ev); st != bpPaidElig {
+		t.Fatalf("apply event state=%s want=%s", st, bpPaidElig)
 	}
 	midAcc, _ := store.GetAccount(acc.Key, "", "", "")
 	if midAcc.PlanCode != "PLUS" || midAcc.PaidDeviceLimit != 3 {

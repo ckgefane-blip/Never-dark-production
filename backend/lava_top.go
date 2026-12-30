@@ -58,9 +58,6 @@ func lavaConfigFromEnv() lavaConfig {
 	}
 	apiKey := strings.TrimSpace(os.Getenv("LAVA_API_KEY"))
 	whSecret := strings.TrimSpace(os.Getenv("LAVA_WEBHOOK_SECRET"))
-	if whSecret == "" {
-		whSecret = apiKey
-	}
 	method := strings.TrimSpace(os.Getenv("LAVA_PAYMENT_METHOD"))
 	if method == "" {
 		method = "SBP"
