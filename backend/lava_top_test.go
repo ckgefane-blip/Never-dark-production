@@ -74,14 +74,13 @@ func TestLavaCreateInvoiceExactAmountAndErrors(t *testing.T) {
 	}
 
 	cfg := lavaConfig{
-		Enabled:         true,
-		BaseURL:         fake.URL,
-		APIKey:          "test-lava-key",
-		OfferID:         "offer-uuid-1",
-		PaymentProvider: "PAY2ME",
-		PaymentMethod:   "SBP",
-		BuyerEmail:      "noreply@otsi.cc",
-		Client:          fake.Client(),
+		Enabled:       true,
+		BaseURL:       fake.URL,
+		APIKey:        "test-lava-key",
+		OfferID:       "offer-uuid-1",
+		PaymentMethod: "SBP",
+		BuyerEmail:    "noreply@otsi.cc",
+		Client:        fake.Client(),
 	}
 	inv, err := lavaCreateInvoice(context.Background(), cfg, ord)
 	if err != nil {
@@ -90,7 +89,10 @@ func TestLavaCreateInvoiceExactAmountAndErrors(t *testing.T) {
 	if gotKey != "test-lava-key" {
 		t.Fatalf("missing X-Api-Key header")
 	}
-	if gotBody["offerId"] != "offer-uuid-1" || gotBody["currency"] != "RUB" || gotBody["paymentProvider"] != "PAY2ME" || gotBody["paymentMethod"] != "SBP" {
+	if _, hasProvider := gotBody["paymentProvider"]; hasProvider {
+		t.Fatalf("paymentProvider must be omitted for SBP invoices, got: %+v", gotBody)
+	}
+	if gotBody["offerId"] != "offer-uuid-1" || gotBody["currency"] != "RUB" || gotBody["paymentMethod"] != "SBP" {
 		t.Fatalf("unexpected invoice payload: %+v", gotBody)
 	}
 	if gotBody["amount"] != 149.99 {

@@ -11,7 +11,7 @@ package main
 //
 // Feature flag: LAVA_ENABLED defaults to false so live RUB checkout stays on
 // its existing flow until the merchant configures LAVA_API_KEY, LAVA_OFFER_ID,
-// and confirms RUB / PAY2ME / SBP approval in the Lava.top dashboard.
+// and confirms product moderation & SBP approval in the Lava.top dashboard.
 
 import (
 	"bytes"
@@ -41,15 +41,14 @@ var (
 )
 
 type lavaConfig struct {
-	Enabled         bool
-	BaseURL         string
-	APIKey          string
-	WebhookSecret   string
-	OfferID         string
-	PaymentProvider string
-	PaymentMethod   string
-	BuyerEmail      string
-	Client          *http.Client
+	Enabled       bool
+	BaseURL       string
+	APIKey        string
+	WebhookSecret string
+	OfferID       string
+	PaymentMethod string
+	BuyerEmail    string
+	Client        *http.Client
 }
 
 func lavaConfigFromEnv() lavaConfig {
@@ -62,10 +61,6 @@ func lavaConfigFromEnv() lavaConfig {
 	if whSecret == "" {
 		whSecret = apiKey
 	}
-	prov := strings.TrimSpace(os.Getenv("LAVA_PAYMENT_PROVIDER"))
-	if prov == "" {
-		prov = "PAY2ME"
-	}
 	method := strings.TrimSpace(os.Getenv("LAVA_PAYMENT_METHOD"))
 	if method == "" {
 		method = "SBP"
@@ -75,15 +70,14 @@ func lavaConfigFromEnv() lavaConfig {
 		email = "noreply@otsi.cc"
 	}
 	return lavaConfig{
-		Enabled:         envBool("LAVA_ENABLED"),
-		BaseURL:         strings.TrimRight(base, "/"),
-		APIKey:          apiKey,
-		WebhookSecret:   whSecret,
-		OfferID:         strings.TrimSpace(os.Getenv("LAVA_OFFER_ID")),
-		PaymentProvider: prov,
-		PaymentMethod:   method,
-		BuyerEmail:      email,
-		Client:          &http.Client{Timeout: 15 * time.Second},
+		Enabled:       envBool("LAVA_ENABLED"),
+		BaseURL:       strings.TrimRight(base, "/"),
+		APIKey:        apiKey,
+		WebhookSecret: whSecret,
+		OfferID:       strings.TrimSpace(os.Getenv("LAVA_OFFER_ID")),
+		PaymentMethod: method,
+		BuyerEmail:    email,
+		Client:        &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -118,14 +112,14 @@ func lavaCreateInvoice(ctx context.Context, cfg lavaConfig, o PayOrder) (lavaInv
 	}
 
 	// Exact decimal amount (e.g. 14999 -> 149.99) without rounding upward.
+	// Per Lava.top support: send paymentMethod: "SBP" and omit paymentProvider entirely.
 	amtFloat := float64(o.TotalMinor) / 100.0
 	payload := map[string]any{
-		"email":           cfg.BuyerEmail,
-		"offerId":         cfg.OfferID,
-		"currency":        "RUB",
-		"amount":          amtFloat,
-		"paymentProvider": cfg.PaymentProvider,
-		"paymentMethod":   cfg.PaymentMethod,
+		"email":         cfg.BuyerEmail,
+		"offerId":       cfg.OfferID,
+		"currency":      "RUB",
+		"amount":        amtFloat,
+		"paymentMethod": cfg.PaymentMethod,
 		"clientUtm": map[string]string{
 			"utm_source":   "neverdark",
 			"utm_campaign": o.Code,
