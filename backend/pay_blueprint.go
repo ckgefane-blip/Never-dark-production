@@ -595,7 +595,13 @@ func (s *bpService) CreateOrder(ctx context.Context, accountRef string, devices 
 			valid = true
 		}
 	}
-	if !valid || !bpMethodEnabled(method) {
+	methodAllowed := bpMethodEnabled(method)
+	if !methodAllowed && (method == "sbp" || method == "card") {
+		if allowed, _ := lavaConfigFromEnv().canCreateInvoiceForAccount(accountRef); allowed {
+			methodAllowed = true
+		}
+	}
+	if !valid || !methodAllowed {
 		return nil, http.StatusUnprocessableEntity, errors.New("METHOD_DISABLED")
 	}
 	s.mu.Lock()

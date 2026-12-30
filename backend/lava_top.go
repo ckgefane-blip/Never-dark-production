@@ -41,14 +41,44 @@ var (
 )
 
 type lavaConfig struct {
-	Enabled       bool
-	BaseURL       string
-	APIKey        string
-	WebhookSecret string
-	OfferID       string
-	PaymentMethod string
-	BuyerEmail    string
-	Client        *http.Client
+	Enabled              bool
+	TestModeEnabled      bool
+	TestOwnerAccounts    map[string]bool
+	TestOwnerTelegramIDs map[int64]bool
+	BaseURL              string
+	APIKey               string
+	WebhookSecret        string
+	OfferID              string
+	PaymentMethod        string
+	BuyerEmail           string
+	Client               *http.Client
+}
+
+func parseLavaAllowlist(raw string) map[string]bool {
+	out := make(map[string]bool)
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(part)
+		if v != "" {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+func parseLavaTelegramIDAllowlist(raw string) map[int64]bool {
+	out := make(map[int64]bool)
+	for _, part := range strings.Split(raw, ",") {
+		v := strings.TrimSpace(part)
+		if v == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			continue
+		}
+		out[id] = true
+	}
+	return out
 }
 
 func lavaConfigFromEnv() lavaConfig {
@@ -67,19 +97,59 @@ func lavaConfigFromEnv() lavaConfig {
 		email = "noreply@otsi.cc"
 	}
 	return lavaConfig{
-		Enabled:       envBool("LAVA_ENABLED"),
-		BaseURL:       strings.TrimRight(base, "/"),
-		APIKey:        apiKey,
-		WebhookSecret: whSecret,
-		OfferID:       strings.TrimSpace(os.Getenv("LAVA_OFFER_ID")),
-		PaymentMethod: method,
-		BuyerEmail:    email,
-		Client:        &http.Client{Timeout: 15 * time.Second},
+		Enabled:              envBool("LAVA_ENABLED"),
+		TestModeEnabled:      envBool("LAVA_TEST_MODE_ENABLED"),
+		TestOwnerAccounts:    parseLavaAllowlist(os.Getenv("LAVA_TEST_OWNER_ACCOUNTS")),
+		TestOwnerTelegramIDs: parseLavaTelegramIDAllowlist(os.Getenv("LAVA_TEST_OWNER_TELEGRAM_IDS")),
+		BaseURL:              strings.TrimRight(base, "/"),
+		APIKey:               apiKey,
+		WebhookSecret:        whSecret,
+		OfferID:              strings.TrimSpace(os.Getenv("LAVA_OFFER_ID")),
+		PaymentMethod:        method,
+		BuyerEmail:           email,
+		Client:               &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
+func (c lavaConfig) credsReady() bool {
+	return c.APIKey != "" && c.OfferID != "" && c.BaseURL != ""
+}
+
 func (c lavaConfig) readyForInvoice() bool {
-	return c.Enabled && c.APIKey != "" && c.OfferID != "" && c.BaseURL != ""
+	return c.Enabled && c.credsReady()
+}
+
+// canCreateInvoiceForAccount reports whether an authenticated NEVERDARK account
+// may create a Lava.top invoice. When LAVA_ENABLED=false, only explicitly
+// allowlisted owner accounts with LAVA_TEST_MODE_ENABLED=true are permitted.
+// An empty or missing allowlist denies everyone.
+func (c lavaConfig) canCreateInvoiceForAccount(accountKey string) (allowed bool, isTest bool) {
+	if !c.credsReady() {
+		return false, false
+	}
+	if c.Enabled {
+		return true, false
+	}
+	acct := strings.TrimSpace(accountKey)
+	if c.TestModeEnabled && acct != "" && c.TestOwnerAccounts[acct] {
+		return true, true
+	}
+	return false, false
+}
+
+// canCreateInvoiceForTelegram reports whether a Telegram sender (identified
+// strictly by numeric user ID, never username) may create a Lava.top invoice.
+func (c lavaConfig) canCreateInvoiceForTelegram(tgUserID int64) (allowed bool, isTest bool) {
+	if !c.credsReady() {
+		return false, false
+	}
+	if c.Enabled {
+		return true, false
+	}
+	if c.TestModeEnabled && tgUserID > 0 && c.TestOwnerTelegramIDs[tgUserID] {
+		return true, true
+	}
+	return false, false
 }
 
 func (c lavaConfig) httpClient() *http.Client {
@@ -97,7 +167,12 @@ type lavaInvoiceResult struct {
 
 // lavaCreateInvoice creates a dynamic-amount RUB invoice via POST /api/v3/invoice.
 // Amount is derived strictly from order.TotalMinor (exact kopecks -> 2-decimal RUB).
+// NOTE: A test-mode invoice sent to gate.lava.top is still an ordinary payable invoice.
 func lavaCreateInvoice(ctx context.Context, cfg lavaConfig, o PayOrder) (lavaInvoiceResult, error) {
+	return lavaCreateInvoiceWithMode(ctx, cfg, o, false)
+}
+
+func lavaCreateInvoiceWithMode(ctx context.Context, cfg lavaConfig, o PayOrder, isTest bool) (lavaInvoiceResult, error) {
 	if cfg.APIKey == "" || cfg.OfferID == "" || cfg.BaseURL == "" {
 		return lavaInvoiceResult{}, ErrLavaNotConfigured
 	}
@@ -106,6 +181,11 @@ func lavaCreateInvoice(ctx context.Context, cfg lavaConfig, o PayOrder) (lavaInv
 	}
 	if o.TotalMinor <= 0 {
 		return lavaInvoiceResult{}, ErrPayBadAmount
+	}
+
+	utmSource := "neverdark"
+	if isTest {
+		utmSource = "neverdark_test"
 	}
 
 	// Exact decimal amount (e.g. 14999 -> 149.99) without rounding upward.
@@ -118,7 +198,7 @@ func lavaCreateInvoice(ctx context.Context, cfg lavaConfig, o PayOrder) (lavaInv
 		"amount":        amtFloat,
 		"paymentMethod": cfg.PaymentMethod,
 		"clientUtm": map[string]string{
-			"utm_source":   "neverdark",
+			"utm_source":   utmSource,
 			"utm_campaign": o.Code,
 			"utm_content":  o.ID,
 		},
@@ -218,6 +298,10 @@ func lavaVerifyWebhookAuth(headers http.Header, secret string) bool {
 
 // AttachProviderInvoice stores Lava.top invoice metadata on an existing PayOrder.
 func (s *PayService) AttachProviderInvoice(orderID, provider, invoiceID, checkoutURL, status string) (PayOrder, error) {
+	return s.AttachProviderInvoiceWithMode(orderID, provider, invoiceID, checkoutURL, status, false)
+}
+
+func (s *PayService) AttachProviderInvoiceWithMode(orderID, provider, invoiceID, checkoutURL, status string, isTest bool) (PayOrder, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.st.Orders[orderID]
@@ -227,16 +311,23 @@ func (s *PayService) AttachProviderInvoice(orderID, provider, invoiceID, checkou
 	if o.ProviderInvoiceID != "" && o.ProviderInvoiceID != invoiceID {
 		return *o, ErrPayBadState
 	}
-	prevProv, prevInv, prevURL, prevSt := o.Provider, o.ProviderInvoiceID, o.CheckoutURL, o.ProviderStatus
+	prevProv, prevInv, prevURL, prevSt, prevTest := o.Provider, o.ProviderInvoiceID, o.CheckoutURL, o.ProviderStatus, o.IsTest
 	prevAuditLen := len(s.st.Audit)
 
 	o.Provider = provider
 	o.ProviderInvoiceID = invoiceID
 	o.CheckoutURL = checkoutURL
 	o.ProviderStatus = status
-	s.auditLocked("system", "provider_invoice", o.ID, fmt.Sprintf("%s invoice=%s", provider, invoiceID))
+	if isTest {
+		o.IsTest = true
+	}
+	mode := "live"
+	if o.IsTest {
+		mode = "test"
+	}
+	s.auditLocked("system", "provider_invoice", o.ID, fmt.Sprintf("%s invoice=%s mode=%s", provider, invoiceID, mode))
 	if err := s.save(); err != nil {
-		o.Provider, o.ProviderInvoiceID, o.CheckoutURL, o.ProviderStatus = prevProv, prevInv, prevURL, prevSt
+		o.Provider, o.ProviderInvoiceID, o.CheckoutURL, o.ProviderStatus, o.IsTest = prevProv, prevInv, prevURL, prevSt, prevTest
 		s.st.Audit = s.st.Audit[:prevAuditLen]
 		return PayOrder{}, err
 	}
@@ -310,13 +401,19 @@ func (s *PayService) HandleLavaWebhook(headers http.Header, raw []byte, secret s
 		}
 	}
 	if o == nil {
+		log.Printf("lava_top reconcile: invoice_id=%s event=%s received_minor=%d received_currency=%s outcome=unknown_invoice",
+			contractID, eventType, minor, currency)
 		return PayOrder{}, "", ErrLavaUnknownOrder
 	}
 
 	if currency != "" && !strings.EqualFold(o.Currency, currency) {
+		log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=currency_mismatch",
+			contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 		return *o, "", ErrLavaMismatch
 	}
 	if eventType == "payment.success" && minor != o.TotalMinor {
+		log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=amount_mismatch",
+			contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 		return *o, "", ErrLavaMismatch
 	}
 
@@ -326,10 +423,14 @@ func (s *PayService) HandleLavaWebhook(headers http.Header, raw []byte, secret s
 		if o.Status == PayActive {
 			s.st.ProcessedWebhooks[eventKey] = now
 			_ = s.save()
+			log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=duplicate",
+				contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 			return *o, "duplicate", nil
 		}
 		res, err := s.confirmLocked(o, "lava_top_webhook", minor, now)
 		if err != nil {
+			log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=confirm_error",
+				contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 			return res, "", err
 		}
 		o.ProviderStatus = eventType
@@ -337,6 +438,8 @@ func (s *PayService) HandleLavaWebhook(headers http.Header, raw []byte, secret s
 		if err := s.save(); err != nil {
 			return *o, "", err
 		}
+		log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=match",
+			contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 		return *o, "confirmed", nil
 
 	case "payment.failed":
@@ -344,6 +447,8 @@ func (s *PayService) HandleLavaWebhook(headers http.Header, raw []byte, secret s
 		if o.Status == PayActive {
 			s.st.ProcessedWebhooks[eventKey] = now
 			_ = s.save()
+			log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=ignored",
+				contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 			return *o, "ignored", nil
 		}
 		o.ProviderStatus = eventType
@@ -352,6 +457,8 @@ func (s *PayService) HandleLavaWebhook(headers http.Header, raw []byte, secret s
 		if err := s.save(); err != nil {
 			return *o, "", err
 		}
+		log.Printf("lava_top reconcile: invoice_id=%s event=%s order=%s is_test=%t received_minor=%d received_currency=%s expected_minor=%d expected_currency=%s outcome=failed",
+			contractID, eventType, o.Code, o.IsTest, minor, currency, o.TotalMinor, o.Currency)
 		return *o, "failed", nil
 
 	case "refund.success":

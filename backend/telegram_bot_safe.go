@@ -1111,9 +1111,10 @@ func (b *safeTelegramBot) handlePayServiceCallback(chatID, userID int64, callbac
 			return "pay_order_err"
 		}
 		if ord.Way == "sbp" && ord.CheckoutURL == "" {
-			if cfg := lavaConfigFromEnv(); cfg.readyForInvoice() {
-				if inv, lerr := lavaCreateInvoice(context.Background(), cfg, ord); lerr == nil {
-					if attached, aerr := b.paySvc.AttachProviderInvoice(ord.ID, "lava_top", inv.ID, inv.PaymentURL, inv.Status); aerr == nil {
+			cfg := lavaConfigFromEnv()
+			if allowed, isTest := cfg.canCreateInvoiceForTelegram(userID); allowed {
+				if inv, lerr := lavaCreateInvoiceWithMode(context.Background(), cfg, ord, isTest); lerr == nil {
+					if attached, aerr := b.paySvc.AttachProviderInvoiceWithMode(ord.ID, "lava_top", inv.ID, inv.PaymentURL, inv.Status, isTest); aerr == nil {
 						ord = attached
 					}
 				}

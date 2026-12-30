@@ -244,9 +244,10 @@ func (h *PayHTTP) orders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if o.Way == "sbp" && o.CheckoutURL == "" {
-			if cfg := lavaConfigFromEnv(); cfg.readyForInvoice() {
-				if inv, lerr := lavaCreateInvoice(r.Context(), cfg, o); lerr == nil {
-					if attached, aerr := h.Svc.AttachProviderInvoice(o.ID, "lava_top", inv.ID, inv.PaymentURL, inv.Status); aerr == nil {
+			cfg := lavaConfigFromEnv()
+			if allowed, isTest := cfg.canCreateInvoiceForAccount(acct); allowed {
+				if inv, lerr := lavaCreateInvoiceWithMode(r.Context(), cfg, o, isTest); lerr == nil {
+					if attached, aerr := h.Svc.AttachProviderInvoiceWithMode(o.ID, "lava_top", inv.ID, inv.PaymentURL, inv.Status, isTest); aerr == nil {
 						o = attached
 					}
 				}

@@ -121,6 +121,7 @@ type PayOrder struct {
 	ProviderInvoiceID string     `json:"providerInvoiceId,omitempty"`
 	CheckoutURL       string     `json:"checkoutUrl,omitempty"`
 	ProviderStatus    string     `json:"providerStatus,omitempty"`
+	IsTest            bool       `json:"isTest,omitempty"`
 }
 
 var ErrIdemConflict = errors.New("idempotency key reused with different request")
